@@ -82,10 +82,17 @@ def test_bridge_resolves_each_domain_at_each_adaptation_stage(stage, domain):
     assert tuple(name for name, _ in plan.distillation) == (teacher,)
     assert scheduler.state_dict()["next_step"] == stage * 2 + 1
     if domain == "saga":
-        assert plan.student_alpha == (1, .75, .5, .25, .25)[stage]
-        assert plan.teacher_alpha == (1, .75, .5, .5, .25)[stage]
+        assert plan.student_alpha == (1, 0, 0, 0, 0)[stage]
+        assert plan.teacher_alpha == (1, 1, 0, 0, 0)[stage]
     else:
         assert (plan.student_alpha, plan.teacher_alpha) == (None, None)
+    expected_fc_weight = 0.0
+    if stage < 4:
+        if domain == "saga":
+            expected_fc_weight = config.loss.color_consistency_weight
+        elif domain == "ir_gan":
+            expected_fc_weight = config.loss.gan_feature_consistency_weight
+    assert plan.feature_consistency_weight == expected_fc_weight
     assert plan.supervised_weight == (
         .65 if stage == 4 and domain != "ir_real" else (1, 1, .8, .8, 1)[stage]
     )
