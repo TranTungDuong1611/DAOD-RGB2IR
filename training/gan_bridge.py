@@ -1,6 +1,11 @@
 """Load and execute frozen RGB-to-IR GAN translation."""
 
+import os
 from pathlib import Path
+import pickle
+import tempfile
+import types
+import zipfile
 
 import torch
 from torch import nn
@@ -47,14 +52,76 @@ class FrozenGANTranslator(nn.Module):
         return torch.cat(outputs, dim=0)
 
 
-def load_gan_translator(checkpoint: str, device, *, generator_factory=CycleGANGenerator):
-    """Load G_A weights, freeze the translator and place it on the requested device."""
+def is_valid_gan_checkpoint_path(checkpoint: str | Path) -> bool:
+    """Accept standard .pth/.pt files as well as Kaggle auto-unpacked checkpoint directories."""
     path = Path(checkpoint)
-    if not path.is_file():
-        raise FileNotFoundError(f"GAN checkpoint not found: {path}")
-    state = torch.load(path, map_location="cpu", weights_only=True)
-    if isinstance(state, dict) and "state_dict" in state:
-        state = state["state_dict"]
+    if path.is_file():
+        return True
+    if path.is_dir():
+        if any(path.rglob("data.pkl")):
+            return True
+        if any(c.is_file() for c in path.rglob("*.pth")) or any(c.is_file() for c in path.rglob("*.pt")):
+            return True
+    return False
+
+
+class _CrossOSUnpickler(pickle.Unpickler):
+    def find_class(self, mod_name: str, name: str):
+        if mod_name == "pathlib" and name in ("PosixPath", "WindowsPath"):
+            return Path
+        return super().find_class(mod_name, name)
+
+
+def _torch_load_checkpoint(file_path: Path):
+    """Prefer weights_only=True; fall back for resume dicts (e.g. F-LSeSim flsesim_resume_latest.pth)."""
+    try:
+        return torch.load(file_path, map_location="cpu", weights_only=True)
+    except Exception:
+        safe_pickle = types.SimpleNamespace(**{k: getattr(pickle, k) for k in dir(pickle)})
+        safe_pickle.Unpickler = _CrossOSUnpickler
+        return torch.load(file_path, map_location="cpu", weights_only=False, pickle_module=safe_pickle)
+
+
+def _load_raw_checkpoint(path: Path):
+    if path.is_file():
+        return _torch_load_checkpoint(path)
+    if path.is_dir():
+        nested = [c for c in sorted(path.rglob("*.pth")) if c.is_file()] + [
+            c for c in sorted(path.rglob("*.pt")) if c.is_file()
+        ]
+        if nested:
+            return _torch_load_checkpoint(nested[0])
+        pkl_candidates = sorted(path.rglob("data.pkl"))
+        if pkl_candidates:
+            root = pkl_candidates[0].parent
+            fd, tmp_name = tempfile.mkstemp(suffix=".pth")
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_STORED) as archive:
+                    for item in sorted(root.rglob("*")):
+                        if item.is_file():
+                            archive.write(item, "archive/" + item.relative_to(root).as_posix())
+                return _torch_load_checkpoint(tmp_path)
+            finally:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+    raise FileNotFoundError(f"GAN checkpoint not found: {path}")
+
+
+def _extract_generator_state(raw):
+    if isinstance(raw, dict):
+        for key in ("netG", "state_dict"):
+            if key in raw and isinstance(raw[key], dict):
+                return raw[key]
+    return raw
+
+
+def load_gan_translator(checkpoint: str, device, *, generator_factory=CycleGANGenerator):
+    """Load CycleGAN / F-LSeSim G_A weights, freeze the translator and move to device."""
+    path = Path(checkpoint)
+    raw = _load_raw_checkpoint(path)
+    state = _extract_generator_state(raw)
     if not isinstance(state, dict) or not state or not all(isinstance(key, str) for key in state):
         raise ValueError("GAN checkpoint must contain a generator state dict")
     if all(key.startswith("module.") for key in state):
