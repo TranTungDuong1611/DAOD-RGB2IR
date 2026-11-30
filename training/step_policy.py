@@ -26,6 +26,11 @@ class StepPlan:
     appearance_domain: str | None = None
     bridge_stage: int | None = None
     domain_ratio: tuple[float, ...] | None = None
+    feature_consistency_weight: float = 0.0
+
+    @property
+    def color_consistency(self) -> bool:
+        return self.feature_consistency_weight > 0.0
 
     def log_metadata(self, *, did_step: bool, ema_initialized: bool) -> dict:
         """Keep bridge diagnostics aligned with the decisions actually executed."""
@@ -40,6 +45,7 @@ class StepPlan:
             "ema_target": self.ema_target if did_step and ema_initialized and self.ema_target else "none",
             "supervised_weight": self.supervised_weight if self.use_gt else 0.0,
             "distill_weight": self.distill_weight,
+            "feature_consistency_weight": self.feature_consistency_weight,
         }
         if self.appearance_domain == "saga":
             metadata["saga_student_alpha"] = self.student_alpha
@@ -141,6 +147,23 @@ def resolve_step(
         if config.workflow != "rgb_baseline" and teachers_ready and distill_weight > 0
         else ()
     )
+    feature_consistency_weight = 0.0
+    if (
+        config.workflow != "rgb_baseline"
+        and teachers_ready
+        and "rgb" in configured_names
+        and source == "rgb"
+        and route.use_gt
+    ):
+        if config.workflow == "gan_bridge":
+            if stage < 4 or config.loss.feature_consistency_stage5:
+                if domain == "saga" and student_alpha is not None and student_alpha < 1.0:
+                    feature_consistency_weight = config.loss.color_consistency_weight
+                elif domain == "ir_gan":
+                    feature_consistency_weight = config.loss.gan_feature_consistency_weight
+        elif student_alpha is not None and student_alpha < 1.0:
+            feature_consistency_weight = config.loss.color_consistency_weight
+
     return StepPlan(
         step_name=step_name,
         phase=phase,
@@ -157,4 +180,5 @@ def resolve_step(
         appearance_domain=domain,
         bridge_stage=stage,
         domain_ratio=domain_ratio,
+        feature_consistency_weight=feature_consistency_weight,
     )
