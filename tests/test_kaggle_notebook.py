@@ -1,0 +1,394 @@
+"""Verification for the standalone Kaggle training notebook and notebook_support."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from PIL import Image
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTEBOOK_PATH = ROOT / "notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb"
+
+
+def _cell_text(cell):
+    return "".join(cell["source"])
+
+
+class KaggleNotebookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from tools.build_kaggle_notebook import build_notebook
+
+        cls.notebook = build_notebook(ROOT)
+
+    def test_builder_is_deterministic_valid_and_matches_checked_in_notebook(self):
+        from tools.build_kaggle_notebook import build_notebook
+
+        rebuilt = build_notebook(ROOT)
+        self.assertEqual(self.notebook, rebuilt)
+        self.assertEqual(self.notebook["nbformat"], 4)
+        self.assertEqual(self.notebook["nbformat_minor"], 5)
+
+        ids = [cell["id"] for cell in self.notebook["cells"]]
+        self.assertEqual(len(ids), len(set(ids)))
+
+        for cell in self.notebook["cells"]:
+            if cell["cell_type"] == "code":
+                self.assertEqual(cell["outputs"], [])
+                self.assertIsNone(cell["execution_count"])
+                src = _cell_text(cell)
+                if cell["metadata"].get("flir_role") == "source":
+                    header, body = src.split("\n", 1)
+                    self.assertTrue(header.startswith("%%flir_module "))
+                    compile(body, header, "exec")
+                else:
+                    compile(src, cell["id"], "exec")
+
+        self.assertTrue(NOTEBOOK_PATH.is_file())
+        self.assertEqual(json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8")), self.notebook)
+
+    def test_embedded_modules_match_canonical_files_verbatim(self):
+        manifest = self.notebook["metadata"]["flir_source_manifest"]
+        expected_modules = {
+            "config",
+            "randommono_clahe_bezier",
+            "configs.randommono_clahe_bezier",
+            "configs.saga",
+            "configs.gan_bridge",
+            "configs.distillation",
+            "training.gan_bridge",
+            "training.step_policy",
+            "training.loss_flow",
+            "trainer",
+            "example_flir",
+            "evaluate_coco",
+            "notebook_support",
+        }
+        self.assertTrue(expected_modules.issubset(manifest))
+
+        source_cells = {
+            cell["metadata"]["flir_module"]: _cell_text(cell)
+            for cell in self.notebook["cells"]
+            if cell["metadata"].get("flir_role") == "source"
+        }
+        for name, item in manifest.items():
+            if item["path"] is None:
+                self.assertNotIn(name, source_cells)
+                continue
+            disk_source = (ROOT / item["path"]).read_text(encoding="utf-8")
+            self.assertEqual(item["sha256"], hashlib.sha256(disk_source.encode()).hexdigest())
+            self.assertEqual(source_cells[name], f"%%flir_module {name}\n" + disk_source)
+
+    def test_settings_preserve_flir_flsesim_and_feature_consistency_defaults(self):
+        from config import TrainingConfig
+        from tools.build_kaggle_notebook import SETTINGS
+
+        defaults = TrainingConfig()
+        self.assertEqual(SETTINGS["data_root"], "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align")
+        self.assertEqual(
+            SETTINGS["gan_weights"],
+            "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
+        )
+        self.assertEqual(SETTINGS["workflow"], "gan_bridge")
+        self.assertEqual(SETTINGS["teacher_mode"], defaults.teacher_mode)
+        self.assertEqual(SETTINGS["intermediate_domain"], defaults.intermediate_domain)
+        self.assertEqual(SETTINGS["clahe_clip_limit"], defaults.randommono_clahe_bezier.clahe_clip_limit)
+        self.assertEqual(SETTINGS["clahe_tile_grid_size"], defaults.randommono_clahe_bezier.clahe_tile_grid_size)
+        self.assertEqual(SETTINGS["clahe_strength"], defaults.randommono_clahe_bezier.clahe_strength)
+        self.assertEqual(SETTINGS["bezier_prob"], defaults.randommono_clahe_bezier.bezier_prob)
+        self.assertEqual(SETTINGS["bezier_invert_prob"], defaults.randommono_clahe_bezier.bezier_invert_prob)
+        self.assertEqual(SETTINGS["color_consistency_weight"], defaults.loss.color_consistency_weight)
+        self.assertEqual(SETTINGS["gan_feature_consistency_weight"], defaults.loss.gan_feature_consistency_weight)
+        self.assertEqual(SETTINGS["feature_consistency_stage5"], defaults.loss.feature_consistency_stage5)
+        self.assertEqual(SETTINGS["color_consistency_levels"], defaults.loss.color_consistency_levels)
+        self.assertEqual(SETTINGS["color_consistency_level_weights"], defaults.loss.color_consistency_level_weights)
+        self.assertEqual(SETTINGS["lr_steps"], defaults.optimizer.milestones)
+        self.assertEqual(SETTINGS["lr_gamma"], defaults.optimizer.gamma)
+        self.assertEqual(SETTINGS["total_iters"], defaults.total_iters)
+        self.assertEqual(SETTINGS["batch_size"], defaults.loader.train.batch_size)
+        self.assertEqual(SETTINGS["eval_batch_size"], defaults.loader.eval.batch_size)
+        self.assertEqual(SETTINGS["eval_every"], defaults.eval_period)
+        self.assertEqual(SETTINGS["log_interval"], defaults.log_interval)
+        self.assertEqual(SETTINGS["workers"], 0)
+        self.assertIsNone(SETTINGS["resume"])
+        # Core codebase teacher thresholds remain untouched.
+        self.assertEqual(defaults.distill.rgb_teacher.phase2, (0.020, 0.35))
+        self.assertEqual(defaults.distill.rgb_teacher.phase3, (0.040, 0.25))
+        self.assertEqual(defaults.distill.rgb_teacher.phase4, (0.060, 0.20))
+        self.assertEqual(defaults.distill.ir_teacher.phase2, (0.005, 0.50))
+        self.assertEqual(defaults.distill.ir_teacher.phase3, (0.015, 0.35))
+        self.assertEqual(defaults.distill.ir_teacher.phase4, (0.030, 0.25))
+        # Notebook-only teacher threshold overrides.
+        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase2"], (0.015, 0.40))
+        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase3"], (0.020, 0.35))
+        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase4"], (0.040, 0.35))
+        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase2"], (0.005, 0.55))
+        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase3"], (0.010, 0.45))
+        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase4"], (0.015, 0.45))
+
+    def test_isolated_ipython_execution_without_checkout_loads_and_builds_config(self):
+        code = f"""
+import json
+from pathlib import Path
+from IPython.core.interactiveshell import InteractiveShell
+
+nb = json.loads(Path({str(NOTEBOOK_PATH)!r}).read_text(encoding="utf-8"))
+shell = InteractiveShell.instance()
+roles = ("module_setup", "source", "loader", "settings")
+for cell in nb["cells"]:
+    if cell["metadata"].get("flir_role") in roles:
+        result = shell.run_cell("".join(cell["source"]))
+        assert result.error_in_exec is None, repr(result.error_in_exec)
+        assert result.error_before_exec is None, repr(result.error_before_exec)
+
+ns = shell.user_ns
+import config
+import evaluate_coco
+import example_flir
+import notebook_support
+
+assert getattr(config, "__embedded_flir__", False) is True
+assert config.__file__.startswith("/__flir_embedded__/")
+
+train_args = notebook_support.make_training_args(ns["SETTINGS"])
+base_cfg = example_flir.build_training_config(train_args)
+assert base_cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
+assert base_cfg.distill.ir_teacher.phase2 == (0.005, 0.50)
+
+with notebook_support.teacher_threshold_overrides(ns["SETTINGS"]):
+    cfg = example_flir.build_training_config(train_args)
+
+restored_cfg = example_flir.build_training_config(train_args)
+assert restored_cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
+assert cfg.workflow == "gan_bridge"
+assert cfg.teacher_mode == "two_teacher"
+assert cfg.intermediate_domain == "randommono_clahe_bezier"
+assert cfg.gan_bridge.checkpoint == "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth"
+assert cfg.gan_bridge.saga_student_alphas == (1.0, 0.0, 0.0, 0.0, 0.0)
+assert cfg.gan_bridge.saga_teacher_alphas == (1.0, 1.0, 0.0, 0.0, 0.0)
+assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
+assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
+assert cfg.loss.color_consistency_weight == 3.0
+assert cfg.loss.gan_feature_consistency_weight == 1.5
+assert cfg.loss.feature_consistency_stage5 is False
+assert cfg.optimizer.base_lr == 0.004
+assert cfg.optimizer.milestones == (70000,)
+assert cfg.total_iters == 10000
+assert cfg.distill.rgb_teacher.phase2 == (0.015, 0.40)
+assert cfg.distill.rgb_teacher.phase3 == (0.020, 0.35)
+assert cfg.distill.rgb_teacher.phase4 == (0.040, 0.35)
+assert cfg.distill.ir_teacher.phase2 == (0.005, 0.55)
+assert cfg.distill.ir_teacher.phase3 == (0.010, 0.45)
+assert cfg.distill.ir_teacher.phase4 == (0.015, 0.45)
+
+eval_args = evaluate_coco.parse_args([
+    "--checkpoint", "/tmp/best_model.pth",
+    "--data-root", "/tmp/flir",
+    "--domain", "ir",
+    "--batch-size", "4",
+    "--workers", "0",
+    "--device", "cpu",
+])
+assert eval_args.checkpoint == "/tmp/best_model.pth"
+assert eval_args.domain == "ir"
+
+# Verify invalid edits to a %%flir_module cell fail cleanly without corrupting state.
+registered = ns["EMBEDDED_SOURCES"]["config"]["source"]
+try:
+    shell.run_cell_magic("flir_module", "config", "def broken(")
+except SyntaxError:
+    pass
+else:
+    raise AssertionError("invalid Python accepted")
+assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env["PYTHONPATH"] = os.pathsep.join(
+                part for part in env.get("PYTHONPATH", "").split(os.pathsep)
+                if part and Path(part).resolve() != ROOT
+            )
+            run = subprocess.run(
+                [sys.executable, "-X", "utf8", "-B", "-"],
+                input=code,
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=90,
+            )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_checkpoint_selection_and_disjoint_dataset_validation(self):
+        from notebook_support import select_checkpoint, validate_dataset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(FileNotFoundError):
+                select_checkpoint(tmp)
+            final = root / "final_model.pth"
+            final.touch()
+            self.assertEqual(select_checkpoint(tmp), final)
+            best = root / "best_model.pth"
+            best.touch()
+            self.assertEqual(select_checkpoint(tmp), best)
+            self.assertEqual(select_checkpoint(tmp, str(final)), final)
+            with self.assertRaises(FileNotFoundError):
+                select_checkpoint(tmp, str(root / "absent.pth"))
+            with self.assertRaisesRegex(FileNotFoundError, "JPEGImages"):
+                validate_dataset(tmp, 4)
+
+            (root / "JPEGImages").mkdir()
+            (root / "Annotations").mkdir()
+            train_stems = [f"FLIR_{i:05d}_PreviewData" for i in range(6)]
+            val_stems = ["FLIR_00010_PreviewData"]
+            (root / "align_train.txt").write_text("\n".join(train_stems) + "\n", encoding="utf-8")
+            (root / "align_validation.txt").write_text("\n".join(val_stems) + "\n", encoding="utf-8")
+            for stem in train_stems + val_stems:
+                rgb_name = stem.replace("_PreviewData", "") + "_RGB.jpg"
+                Image.new("RGB", (16, 16)).save(root / "JPEGImages" / rgb_name)
+                Image.new("L", (16, 16)).save(root / "JPEGImages" / f"{stem}.jpeg")
+                (root / "Annotations" / f"{stem}.xml").write_text("<annotation></annotation>", encoding="utf-8")
+            # Remove XML from second half (unlabeled IR train) to prove only RGB half requires GT XML.
+            for stem in train_stems[3:]:
+                (root / "Annotations" / f"{stem}.xml").unlink()
+            counts = validate_dataset(tmp, 3)
+            self.assertEqual(counts, {"rgb_train": 3, "ir_train": 3, "ir_validation": 1})
+            with self.assertRaisesRegex(ValueError, "drop_last"):
+                validate_dataset(tmp, 4)
+
+    def test_make_training_args_forwards_bridge_clahe_bezier_and_fc_overrides(self):
+        from example_flir import build_training_config
+        from notebook_support import make_training_args
+
+        args = make_training_args({
+            "data_root": "unused",
+            "output_dir": "out",
+            "workflow": "gan_bridge",
+            "gan_weights": "/kaggle/input/flsesim/flsesim_resume_latest.pth",
+            "intermediate_domain": "randommono_clahe_bezier",
+            "clahe_clip_limit": 2.5,
+            "clahe_tile_grid_size": 4,
+            "clahe_strength": 0.4,
+            "bezier_prob": 0.7,
+            "bezier_invert_prob": 0.1,
+            "color_consistency_weight": 2.5,
+            "gan_feature_consistency_weight": 1.25,
+            "feature_consistency_stage5": True,
+            "color_consistency_levels": ("p3", "p4"),
+            "color_consistency_level_weights": (2.0, 1.0),
+            "lr_steps": (6000, 9000),
+            "lr_gamma": 0.2,
+            "bridge_ratios": ((10, 0, 0, 0), (5, 3, 2, 0), (3, 3, 3, 1), (2, 2, 4, 2), (1, 1, 2, 6)),
+            "bridge_phase_fractions": (0.1, 0.3, 0.5, 0.7, 1.0),
+            "bridge_source_sup_weight": 0.75,
+            "bridge_saga_student_alphas": (1.0, 0.0, 0.0, 0.0, 0.0),
+            "bridge_saga_teacher_alphas": (1.0, 1.0, 0.0, 0.0, 0.0),
+            "bridge_saga_teachers": ("none", "rgb", "ir", "ir", "ir"),
+        })
+        cfg = build_training_config(args)
+        self.assertEqual(cfg.workflow, "gan_bridge")
+        self.assertEqual(cfg.gan_bridge.checkpoint, "/kaggle/input/flsesim/flsesim_resume_latest.pth")
+        self.assertEqual(cfg.randommono_clahe_bezier.clahe_clip_limit, 2.5)
+        self.assertEqual(cfg.randommono_clahe_bezier.clahe_tile_grid_size, 4)
+        self.assertEqual(cfg.randommono_clahe_bezier.clahe_strength, 0.4)
+        self.assertEqual(cfg.randommono_clahe_bezier.bezier_prob, 0.7)
+        self.assertEqual(cfg.randommono_clahe_bezier.bezier_invert_prob, 0.1)
+        self.assertEqual(cfg.loss.color_consistency_weight, 2.5)
+        self.assertEqual(cfg.loss.gan_feature_consistency_weight, 1.25)
+        self.assertTrue(cfg.loss.feature_consistency_stage5)
+        self.assertEqual(cfg.loss.color_consistency_levels, ("p3", "p4"))
+        self.assertEqual(cfg.loss.color_consistency_level_weights, (2.0, 1.0))
+        self.assertEqual(cfg.optimizer.milestones, (6000, 9000))
+        self.assertEqual(cfg.optimizer.gamma, 0.2)
+        self.assertEqual(cfg.bridge_schedule.phase_fractions, (0.1, 0.3, 0.5, 0.7, 1.0))
+        self.assertEqual(cfg.gan_bridge.source_sup_weight, 0.75)
+
+    def test_save_bridge_preview_renders_three_columns_and_restores_rng(self):
+        from models.cyclegan_generator import CycleGANGenerator
+        from notebook_support import make_training_args, save_bridge_preview
+        from training.gan_bridge import FrozenGANTranslator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "flir"
+            out_dir = root / "out"
+            (data_dir / "JPEGImages").mkdir(parents=True)
+            (data_dir / "Annotations").mkdir(parents=True)
+            stems = [f"FLIR_{i:05d}_PreviewData" for i in range(4)]
+            (data_dir / "align_train.txt").write_text("\n".join(stems) + "\n", encoding="utf-8")
+            for stem in stems:
+                rgb_name = stem.replace("_PreviewData", "") + "_RGB.jpg"
+                Image.new("RGB", (32, 24), color=(120, 80, 40)).save(data_dir / "JPEGImages" / rgb_name)
+                Image.new("L", (32, 24), color=100).save(data_dir / "JPEGImages" / f"{stem}.jpeg")
+                (data_dir / "Annotations" / f"{stem}.xml").write_text(
+                    "<annotation><object><name>car</name>"
+                    "<bndbox><xmin>2</xmin><ymin>2</ymin><xmax>14</xmax><ymax>14</ymax></bndbox>"
+                    "</object></annotation>",
+                    encoding="utf-8",
+                )
+            ckpt = root / "flsesim_resume_latest.pth"
+            torch.save({"epoch": 39, "netG": CycleGANGenerator(ngf=4).state_dict()}, ckpt)
+            args = make_training_args({
+                "data_root": str(data_dir),
+                "output_dir": str(out_dir),
+                "device": "cpu",
+                "workflow": "gan_bridge",
+                "gan_weights": str(ckpt),
+            })
+
+            tiny_translator = FrozenGANTranslator(CycleGANGenerator(ngf=4))
+            before = torch.random.get_rng_state().clone()
+            with mock.patch("training.gan_bridge.load_gan_translator", return_value=tiny_translator):
+                preview = save_bridge_preview(args, count=2)
+            self.assertTrue(torch.equal(before, torch.random.get_rng_state()))
+            self.assertTrue(preview.is_file())
+            with Image.open(preview) as image:
+                self.assertEqual(image.size, (280 * 3, (224 + 26) * 2))
+
+    def test_preflight_rejects_missing_gan_checkpoint(self):
+        from notebook_support import make_training_args, preflight
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "JPEGImages").mkdir()
+            (root / "Annotations").mkdir()
+            stems = [f"FLIR_{i:05d}_PreviewData" for i in range(4)]
+            (root / "align_train.txt").write_text("\n".join(stems) + "\n", encoding="utf-8")
+            (root / "align_validation.txt").write_text(stems[0] + "\n", encoding="utf-8")
+            for stem in stems:
+                rgb_name = stem.replace("_PreviewData", "") + "_RGB.jpg"
+                Image.new("RGB", (16, 16)).save(root / "JPEGImages" / rgb_name)
+                Image.new("L", (16, 16)).save(root / "JPEGImages" / f"{stem}.jpeg")
+                (root / "Annotations" / f"{stem}.xml").write_text("<annotation></annotation>", encoding="utf-8")
+
+            args = make_training_args({
+                "data_root": str(root),
+                "output_dir": str(root / "out"),
+                "device": "cpu",
+                "batch_size": 2,
+                "workflow": "gan_bridge",
+                "gan_weights": str(root / "missing_flsesim.pth"),
+            })
+            fake_coco_mod = types.ModuleType("pycocotools.coco")
+            fake_coco_mod.COCO = object
+            fake_pkg = types.ModuleType("pycocotools")
+            fake_pkg.coco = fake_coco_mod
+            with mock.patch.dict(sys.modules, {"pycocotools": fake_pkg, "pycocotools.coco": fake_coco_mod}):
+                with self.assertRaisesRegex(FileNotFoundError, "Missing GAN/F-LSeSim bridge checkpoint"):
+                    preflight(args)
+
+
+if __name__ == "__main__":
+    unittest.main()
