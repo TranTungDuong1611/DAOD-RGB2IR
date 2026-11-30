@@ -16,6 +16,7 @@ from config import (
     EvalLoaderConfig,
     FCOSModelConfig,
     GANBridgeConfig,
+    LossConfig,
     OptimizerConfig,
     Phase,
     PseudoLabelEvalConfig,
@@ -99,6 +100,13 @@ def build_training_config(args) -> TrainingConfig:
             gamma=args.lr_gamma,
         ),
         ema=EMAConfig(alpha=args.ema_alpha, start_steps=args.ema_start),
+        loss=LossConfig(
+            color_consistency_weight=args.color_consistency_weight,
+            gan_feature_consistency_weight=args.gan_feature_consistency_weight,
+            feature_consistency_stage5=args.feature_consistency_stage5,
+            color_consistency_levels=tuple(args.color_consistency_levels),
+            color_consistency_level_weights=tuple(args.color_consistency_level_weights),
+        ),
         randommono_clahe_bezier=RandomMonoCLAHEBezierConfig(
             clahe_clip_limit=args.clahe_clip_limit,
             clahe_tile_grid_size=args.clahe_tile_grid_size,
@@ -339,6 +347,27 @@ def parse_args(argv=None):
         help="Fraction of phase-4 steps using supervised RGB; use 0 for IR-only",
     )
     parser.add_argument("--hm-alpha", type=float, default=defaults.distill.hm_alpha)
+    parser.add_argument(
+        "--color-consistency-weight", type=float, default=defaults.loss.color_consistency_weight,
+        help="Object feature consistency weight on intermediate views; 0 disables it",
+    )
+    parser.add_argument(
+        "--gan-feature-consistency-weight", type=float, default=defaults.loss.gan_feature_consistency_weight,
+        help="Object feature consistency weight on ir_gan views toward RGB teacher; 0 disables it",
+    )
+    parser.add_argument(
+        "--feature-consistency-stage5", action="store_true",
+        default=defaults.loss.feature_consistency_stage5,
+        help="Keep feature consistency active in Stage 5 of gan_bridge (disabled by default)",
+    )
+    parser.add_argument(
+        "--color-consistency-levels", choices=("p3", "p4", "p5"), nargs="+",
+        default=defaults.loss.color_consistency_levels,
+    )
+    parser.add_argument(
+        "--color-consistency-level-weights", type=float, nargs="+",
+        default=defaults.loss.color_consistency_level_weights,
+    )
     parser.add_argument("--hm-beta", type=float, default=defaults.distill.hm_beta)
     parser.add_argument("--un-regular-alpha", type=float, default=defaults.distill.un_regular_alpha)
     parser.add_argument("--ema-alpha", type=float, default=defaults.ema.alpha)

@@ -59,8 +59,8 @@ class BridgeScheduleConfig:
 class GANBridgeConfig:
     checkpoint: Optional[str] = None
     source_sup_weight: float = 1.0
-    saga_student_alphas: Tuple[float, ...] = (1.0, 0.75, 0.50, 0.25, 0.25)
-    saga_teacher_alphas: Tuple[float, ...] = (1.0, 0.75, 0.50, 0.50, 0.25)
+    saga_student_alphas: Tuple[float, ...] = (1.0, 0.0, 0.0, 0.0, 0.0)
+    saga_teacher_alphas: Tuple[float, ...] = (1.0, 1.0, 0.0, 0.0, 0.0)
     saga_teachers: Tuple[str, ...] = ("none", "rgb", "ir", "ir", "ir")
 
     def __post_init__(self):
