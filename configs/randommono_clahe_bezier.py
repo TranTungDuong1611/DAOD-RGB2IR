@@ -13,7 +13,7 @@ class RandomMonoCLAHEBezierConfig:
     clahe_tile_grid_size: int = 8
     clahe_strength: float = 0.5
     bezier_prob: float = 0.8
-    bezier_invert_prob: float = 0.3
+    bezier_invert_prob: float = 0.0
 
     def __post_init__(self):
         if (

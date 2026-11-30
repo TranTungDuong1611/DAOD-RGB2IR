@@ -37,7 +37,7 @@ class IntermediateDomainConfigTests(unittest.TestCase):
         self.assertEqual(cfg.clahe_tile_grid_size, 8)
         self.assertEqual(cfg.clahe_strength, 0.5)
         self.assertEqual(cfg.bezier_prob, 0.8)
-        self.assertEqual(cfg.bezier_invert_prob, 0.3)
+        self.assertEqual(cfg.bezier_invert_prob, 0.0)
 
         train_cfg = TrainingConfig()
         self.assertEqual(train_cfg.intermediate_domain, "randommono_clahe_bezier")
