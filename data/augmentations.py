@@ -4,6 +4,7 @@ import random
 import torchvision.transforms.functional as TF
 from typing import List, Dict, Optional, Tuple
 
+from randommono_clahe_bezier import RandomMonoCLAHEBezier
 from saga import SoftSAGA
 
 def default_rgb_transform() -> T.Compose:
@@ -29,7 +30,11 @@ class StudentAugmentor:
             config: The TrainingConfig object containing 'aug' settings.
         """
         self.cfg = config.aug
+        self.intermediate_mode = config.intermediate_domain
         self.saga = SoftSAGA()
+        self.randommono_clahe_bezier = RandomMonoCLAHEBezier(
+            config.randommono_clahe_bezier
+        )
 
     def apply_weak_aug(
         self, 

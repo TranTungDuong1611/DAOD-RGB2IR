@@ -102,11 +102,14 @@ class GANTranslationTests(unittest.TestCase):
 
 
 class BridgeDataFlowTests(unittest.TestCase):
-    def build_flow(self, flip=0.0):
+    def build_flow(self, flip=0.0, *, intermediate_domain="randommono_clahe_bezier"):
         self.images = torch.zeros(1, 3, 8, 8)
         self.images[:, 0] = 1.0
         self.target = {"boxes": torch.tensor([[1., 2., 4., 6.]]), "labels": torch.tensor([0]), "stem": "source"}
-        config = TrainingConfig(aug=AugConfig(hflip_prob=flip, blur_prob=0, brightness_prob=0, contrast_prob=0))
+        config = TrainingConfig(
+            aug=AugConfig(hflip_prob=flip, blur_prob=0, brightness_prob=0, contrast_prob=0),
+            intermediate_domain=intermediate_domain,
+        )
         self.generator = FirstChannelGenerator()
         from training.gan_bridge import FrozenGANTranslator
         return RouteDataFlow(
@@ -141,7 +144,7 @@ class BridgeDataFlowTests(unittest.TestCase):
             self.prepare(flow, "ir_real")
 
     def test_each_appearance_selects_the_correct_source_and_gt(self):
-        flow = self.build_flow()
+        flow = self.build_flow(intermediate_domain="saga")
         rgb = self.prepare(flow, "rgb")
         saga = self.prepare(flow, "saga")
         gan = self.prepare(flow, "ir_gan")
@@ -158,6 +161,20 @@ class BridgeDataFlowTests(unittest.TestCase):
         self.assertIsNone(ir["targets"])
         self.assertEqual(ir["sample_ids"], ("target",))
 
+    def test_default_intermediate_domain_transforms_full_image_without_gt_box_shortcut(self):
+        torch.manual_seed(7)
+        flow = self.build_flow()
+        batch = self.prepare(flow, "saga", alpha=0.25)
+        self.assertEqual(batch["sample_ids"], ("source",))
+        self.assertTrue(torch.equal(batch["targets"][0]["boxes"], self.target["boxes"]))
+        self.assertTrue(torch.isfinite(batch["teacher_images"]).all())
+        self.assertTrue(bool(((batch["teacher_images"] >= 0) & (batch["teacher_images"] <= 1)).all()))
+        # Unlike SAGA, background pixels outside the GT box are transformed identically to object pixels.
+        self.assertTrue(
+            torch.allclose(batch["teacher_images"][0, :, 0, 0], batch["teacher_images"][0, :, 3, 2])
+        )
+        self.assertFalse(torch.allclose(batch["teacher_images"][0, :, 0, 0], self.images[0, :, 0, 0]))
+
     def test_shared_flip_keeps_gan_views_boxes_and_identity_aligned(self):
         flow = self.build_flow(flip=1.0)
         batch = self.prepare(flow, "ir_gan")
@@ -166,7 +183,7 @@ class BridgeDataFlowTests(unittest.TestCase):
         self.assertEqual(batch["sample_ids"], ("source",))
 
     def test_empty_gt_keeps_saga_images_unchanged(self):
-        flow = self.build_flow()
+        flow = self.build_flow(intermediate_domain="saga")
         self.target["boxes"] = torch.empty(0, 4)
         self.target["labels"] = torch.empty(0, dtype=torch.long)
         self.assertTrue(torch.equal(self.prepare(flow, "saga")["teacher_images"], self.images))

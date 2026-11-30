@@ -79,12 +79,18 @@ class RouteDataFlow:
             elif appearance_domain == "rgb":
                 teacher_images = geometric_images.clone()
                 student_images = geometric_images.clone()
-            else:
+            elif self.augmentor.intermediate_mode == "saga":
                 student_images = self._get_saga_images(
                     geometric_images, geometric_targets, student_alpha,
                 )
                 teacher_images = self._get_saga_images(
                     geometric_images, geometric_targets, teacher_alpha,
+                )
+            else:
+                student_images, teacher_images = (
+                    self.augmentor.randommono_clahe_bezier.make_views(
+                        geometric_images, (student_alpha, teacher_alpha),
+                    )
                 )
             student_images = self.augmentor.apply_photometric_aug(student_images)
             # Publish one prepared batch for forward/loss execution. The caller's

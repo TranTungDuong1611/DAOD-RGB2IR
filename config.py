@@ -13,7 +13,12 @@ from configs.data import (
     EvalLoaderConfig,
     DataLoaderConfig,
     AugConfig,
+)
+from configs.saga import (
     SoftSAGAConfig,
+)
+from configs.randommono_clahe_bezier import (
+    RandomMonoCLAHEBezierConfig,
 )
 from configs.distillation import (
     TeacherSchedule,
@@ -44,6 +49,7 @@ __all__ = [
     'FCOSModelConfig',
     'EMAConfig',
     'SoftSAGAConfig',
+    'RandomMonoCLAHEBezierConfig',
     'StepRouting',
     'MidRoutingConfig',
     'AugConfig',

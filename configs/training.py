@@ -5,10 +5,12 @@ import math
 from typing import Optional, Tuple
 
 from .curriculum import CurriculumConfig, MidRoutingConfig
-from .data import AugConfig, DataConfig, DataLoaderConfig, SoftSAGAConfig
+from .data import AugConfig, DataConfig, DataLoaderConfig
 from .distillation import DistillConfig, EMAConfig, LossConfig
 from .gan_bridge import BridgeScheduleConfig, GANBridgeConfig
 from .model import FCOSModelConfig
+from .randommono_clahe_bezier import RandomMonoCLAHEBezierConfig
+from .saga import SoftSAGAConfig
 from .types import Phase
 
 
@@ -79,6 +81,9 @@ class TrainingConfig:
 
     ema: EMAConfig = field(default_factory=EMAConfig)
     soft_saga: SoftSAGAConfig = field(default_factory=SoftSAGAConfig)
+    randommono_clahe_bezier: RandomMonoCLAHEBezierConfig = field(
+        default_factory=RandomMonoCLAHEBezierConfig
+    )
     mid_routing: MidRoutingConfig = field(default_factory=MidRoutingConfig)
     aug: AugConfig = field(default_factory=AugConfig)
     curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
@@ -98,6 +103,7 @@ class TrainingConfig:
     output_dir: str = "./output_flir"
     workflow: str = "curriculum"
     teacher_mode: str = "two_teacher"
+    intermediate_domain: str = "randommono_clahe_bezier"
     eval_period: int = 500
     eval_iou_thresholds: Tuple[float, ...] = (0.5,)
     eval_interp: str = "voc11"
@@ -113,6 +119,8 @@ class TrainingConfig:
             raise ValueError("workflow must be 'curriculum', 'rgb_baseline' or 'gan_bridge'")
         if self.teacher_mode not in {"rgb", "ir", "two_teacher"}:
             raise ValueError("teacher_mode must be 'rgb', 'ir', or 'two_teacher'")
+        if self.intermediate_domain not in {"randommono_clahe_bezier", "saga"}:
+            raise ValueError("intermediate_domain must be 'randommono_clahe_bezier' or 'saga'")
         if self.optimizer.base_lr is None:
             self.optimizer.base_lr = (
                 self.optimizer.reference_lr

@@ -19,6 +19,7 @@ from config import (
     OptimizerConfig,
     Phase,
     PseudoLabelEvalConfig,
+    RandomMonoCLAHEBezierConfig,
     TrainLoaderConfig,
     TrainingConfig,
 )
@@ -98,6 +99,13 @@ def build_training_config(args) -> TrainingConfig:
             gamma=args.lr_gamma,
         ),
         ema=EMAConfig(alpha=args.ema_alpha, start_steps=args.ema_start),
+        randommono_clahe_bezier=RandomMonoCLAHEBezierConfig(
+            clahe_clip_limit=args.clahe_clip_limit,
+            clahe_tile_grid_size=args.clahe_tile_grid_size,
+            clahe_strength=args.clahe_strength,
+            bezier_prob=args.bezier_prob,
+            bezier_invert_prob=args.bezier_invert_prob,
+        ),
         aug=AugConfig(
             hflip_prob=args.hflip_prob,
             blur_prob=args.blur_prob,
@@ -122,6 +130,7 @@ def build_training_config(args) -> TrainingConfig:
         device=args.device,
         workflow=args.workflow,
         teacher_mode=args.teacher_mode,
+        intermediate_domain=args.intermediate_domain,
         log_interval=args.log_interval,
         eval_period=args.eval_every,
         pseudo_label_eval=PseudoLabelEvalConfig(
@@ -150,6 +159,19 @@ def main(args) -> None:
         device,
         config.total_iters,
     )
+    logger.info(
+        "Intermediate domain: %s (%s)",
+        config.intermediate_domain,
+        config.soft_saga if config.intermediate_domain == "saga" else config.randommono_clahe_bezier,
+    )
+    if (
+        config.workflow in {"curriculum", "gan_bridge"}
+        and config.intermediate_domain == "randommono_clahe_bezier"
+        and config.randommono_clahe_bezier.clahe_clip_limit > 0.0
+        and config.randommono_clahe_bezier.clahe_strength > 0.0
+    ):
+        from randommono_clahe_bezier import require_clahe
+        require_clahe()
 
     # Bootstrap wires dependencies; this entrypoint retains the sequence of
     # resume/initial evaluation, training, interruption handling, and final save.
@@ -188,7 +210,7 @@ def _bridge_ratios(value):
         raise argparse.ArgumentTypeError(str(error)) from error
 
 
-def parse_args():
+def parse_args(argv=None):
     defaults = TrainingConfig()
     # Declare launch options here; build_training_config translates them into
     # one effective configuration before any training dependency is assembled.
@@ -196,6 +218,36 @@ def parse_args():
         description="Curriculum D3T training for aligned FLIR RGB/IR data"
     )
     parser.add_argument("--data_root", required=True)
+    parser.add_argument(
+        "--intermediate-domain",
+        choices=("randommono_clahe_bezier", "saga"),
+        default=defaults.intermediate_domain,
+    )
+    parser.add_argument(
+        "--clahe-clip-limit",
+        type=float,
+        default=defaults.randommono_clahe_bezier.clahe_clip_limit,
+    )
+    parser.add_argument(
+        "--clahe-tile-grid-size",
+        type=int,
+        default=defaults.randommono_clahe_bezier.clahe_tile_grid_size,
+    )
+    parser.add_argument(
+        "--clahe-strength",
+        type=float,
+        default=defaults.randommono_clahe_bezier.clahe_strength,
+    )
+    parser.add_argument(
+        "--bezier-prob",
+        type=float,
+        default=defaults.randommono_clahe_bezier.bezier_prob,
+    )
+    parser.add_argument(
+        "--bezier-invert-prob",
+        type=float,
+        default=defaults.randommono_clahe_bezier.bezier_invert_prob,
+    )
     parser.add_argument("--output_dir", default=defaults.output_dir)
     parser.add_argument("--total_iters", type=int, default=defaults.total_iters)
     parser.add_argument(
@@ -314,7 +366,7 @@ def parse_args():
     parser.add_argument("--log_interval", type=int, default=defaults.log_interval)
     parser.add_argument("--resume", default=None)
     parser.add_argument("--device", default=defaults.device)
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":

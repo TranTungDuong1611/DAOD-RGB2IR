@@ -1,4 +1,4 @@
-"""Dataset, loader and appearance augmentation settings."""
+"""Dataset, loader and general augmentation settings."""
 
 from dataclasses import dataclass, field
 
@@ -46,12 +46,10 @@ class AugConfig:
     contrast_mag:            float = 0.2   # ±20% contrast
 
 
-@dataclass
-class SoftSAGAConfig:
-    """SoftSAGA alpha per MID level (1.0=pure RGB, 0.0=pure gray)."""
-    alpha_near_rgb:     float = 0.75   # objects mostly RGB
-    alpha_intermediate: float = 0.50   # half RGB, half gray
-    alpha_near_ir:      float = 0.25   # objects mostly gray
-
-
-__all__ = ['DataConfig', 'TrainLoaderConfig', 'EvalLoaderConfig', 'DataLoaderConfig', 'AugConfig', 'SoftSAGAConfig']
+__all__ = [
+    'DataConfig',
+    'TrainLoaderConfig',
+    'EvalLoaderConfig',
+    'DataLoaderConfig',
+    'AugConfig',
+]
