@@ -118,8 +118,29 @@ def summarize_coco_eval(coco_eval, class_names: Sequence[str]) -> dict[str, floa
     return metrics
 
 
-def _load_checkpoint_model(checkpoint_path: str, device: torch.device, score_thresh: float):
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+MODEL_KEYS = ("student", "ir_teacher", "rgb_teacher")
+MODEL_KEY_GROUPS = {
+    "teachers": ("ir_teacher", "rgb_teacher"),
+    "all": ("student", "ir_teacher", "rgb_teacher"),
+}
+
+
+def _build_model_from_checkpoint(
+    checkpoint: dict,
+    device: torch.device,
+    score_thresh: float,
+    model_key: str,
+    *,
+    checkpoint_path: str = "",
+):
+    if model_key not in MODEL_KEYS:
+        raise ValueError(
+            f"Unsupported model_key {model_key!r}; expected one of {MODEL_KEYS}"
+        )
+    state_dict = checkpoint.get(model_key)
+    if state_dict is None:
+        source = f" {checkpoint_path!r}" if checkpoint_path else ""
+        raise ValueError(f"Checkpoint{source} does not contain '{model_key}' weights")
     metadata = checkpoint["metadata"]
     # Keep existing checkpoints readable alongside the compact model-only format.
     saved_model = metadata.get("model", metadata.get("config", {}).get("model", {}))
@@ -135,9 +156,25 @@ def _load_checkpoint_model(checkpoint_path: str, device: torch.device, score_thr
         device=str(device),
     )
     model = build_fcos_model(config)
-    model.load_state_dict(checkpoint["student"])
+    model.load_state_dict(state_dict)
     model.to(device).eval()
     return model, model_config.class_names
+
+
+def _load_checkpoint_model(
+    checkpoint_path: str,
+    device: torch.device,
+    score_thresh: float,
+    model_key: str = "student",
+):
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    return _build_model_from_checkpoint(
+        checkpoint,
+        device,
+        score_thresh,
+        model_key,
+        checkpoint_path=checkpoint_path,
+    )
 
 
 def _build_loader(data_root: str, domain: str, batch_size: int, workers: int, device):
@@ -175,7 +212,67 @@ def _collect(model, loader, device: torch.device):
     return predictions, targets
 
 
-def evaluate(args) -> dict[str, float]:
+def _evaluate_loaded_model(
+    model,
+    class_names: Sequence[str],
+    loader,
+    device: torch.device,
+    *,
+    coco_cls,
+    coco_eval_cls,
+    model_key: str,
+) -> dict[str, float]:
+    predictions, targets = _collect(model, loader, device)
+    dataset, detections = build_coco_inputs(predictions, targets, class_names)
+
+    coco_gt = coco_cls()
+    coco_gt.dataset = dataset
+    coco_gt.createIndex()
+    if detections:
+        coco_dt = coco_gt.loadRes(detections)
+    else:
+        coco_dt = coco_cls()
+        coco_dt.dataset = {
+            "images": dataset["images"],
+            "categories": dataset["categories"],
+            "annotations": [],
+        }
+        coco_dt.createIndex()
+    coco_eval = coco_eval_cls(coco_gt, coco_dt, "bbox")
+    coco_eval.params.catIds = list(range(1, len(class_names) + 1))
+    coco_eval.params.imgIds = list(range(1, len(targets) + 1))
+    coco_eval.evaluate()
+    coco_eval.accumulate()
+    coco_eval.summarize()
+    metrics = summarize_coco_eval(coco_eval, class_names)
+
+    print(f"\nPer-class COCO metrics ({model_key})")
+    for class_name in class_names:
+        print(
+            f"{class_name:>10}: "
+            f"AP={metrics[f'AP/{class_name}']:.4f}  "
+            f"AP50={metrics[f'AP50/{class_name}']:.4f}  "
+            f"AP75={metrics[f'AP75/{class_name}']:.4f}"
+        )
+    return metrics
+
+
+def _print_comparison_table(
+    all_metrics: dict[str, dict[str, float]],
+    class_names: Sequence[str],
+) -> None:
+    print("\nSummary comparison")
+    class_headers = "  ".join(f"{name:>8}" for name in class_names)
+    print(f"{'model':>12}  {'AP':>6}  {'AP50':>6}  {'AP75':>6}  |  {class_headers} (AP50)")
+    for key, metrics in all_metrics.items():
+        class_values = "  ".join(f"{metrics[f'AP50/{name}']:8.4f}" for name in class_names)
+        print(
+            f"{key:>12}  {metrics['AP']:6.4f}  {metrics['AP50']:6.4f}  "
+            f"{metrics['AP75']:6.4f}  |  {class_values}"
+        )
+
+
+def evaluate(args) -> dict:
     try:
         from pycocotools.coco import COCO
         from pycocotools.cocoeval import COCOeval
@@ -186,56 +283,82 @@ def evaluate(args) -> dict[str, float]:
         ) from error
 
     device = torch.device(args.device)
-    model, class_names = _load_checkpoint_model(
-        args.checkpoint, device, args.score_thresh
-    )
+    model_key = getattr(args, "model_key", "student")
     loader = _build_loader(
         args.data_root, args.domain, args.batch_size, args.workers, device
     )
-    logger.info(
-        "COCO evaluation: checkpoint=%s domain=%s images=%d device=%s",
-        args.checkpoint, args.domain.upper(), len(loader.dataset), device,
-    )
-    predictions, targets = _collect(model, loader, device)
-    dataset, detections = build_coco_inputs(predictions, targets, class_names)
 
-    coco_gt = COCO()
-    coco_gt.dataset = dataset
-    coco_gt.createIndex()
-    if detections:
-        coco_dt = coco_gt.loadRes(detections)
-    else:
-        coco_dt = COCO()
-        coco_dt.dataset = {
-            "images": dataset["images"],
-            "categories": dataset["categories"],
-            "annotations": [],
-        }
-        coco_dt.createIndex()
-    coco_eval = COCOeval(coco_gt, coco_dt, "bbox")
-    coco_eval.params.catIds = list(range(1, len(class_names) + 1))
-    coco_eval.params.imgIds = list(range(1, len(targets) + 1))
-    coco_eval.evaluate()
-    coco_eval.accumulate()
-    coco_eval.summarize()
-    metrics = summarize_coco_eval(coco_eval, class_names)
-
-    print("\nPer-class COCO metrics")
-    for class_name in class_names:
-        print(
-            f"{class_name:>10}: "
-            f"AP={metrics[f'AP/{class_name}']:.4f}  "
-            f"AP50={metrics[f'AP50/{class_name}']:.4f}  "
-            f"AP75={metrics[f'AP75/{class_name}']:.4f}"
+    if model_key in MODEL_KEYS:
+        model, class_names = _load_checkpoint_model(
+            args.checkpoint, device, args.score_thresh, model_key=model_key
         )
+        logger.info(
+            "COCO evaluation: checkpoint=%s model_key=%s domain=%s images=%d device=%s",
+            args.checkpoint, model_key, args.domain.upper(), len(loader.dataset), device,
+        )
+        result = _evaluate_loaded_model(
+            model,
+            class_names,
+            loader,
+            device,
+            coco_cls=COCO,
+            coco_eval_cls=COCOeval,
+            model_key=model_key,
+        )
+    elif model_key in MODEL_KEY_GROUPS:
+        checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+        step = checkpoint.get("global_step", "?")
+        requested_keys = MODEL_KEY_GROUPS[model_key]
+        available_keys = [key for key in requested_keys if checkpoint.get(key) is not None]
+        if not available_keys:
+            raise ValueError(
+                f"Checkpoint {args.checkpoint!r} contains none of {requested_keys}"
+            )
+        for skipped in requested_keys:
+            if skipped not in available_keys:
+                logger.warning("Skipping %s: not present in %s", skipped, args.checkpoint)
+        result = {}
+        class_names = ()
+        for key in available_keys:
+            print(f"\n========== Evaluating {key} (step={step}) ==========")
+            logger.info(
+                "COCO evaluation: checkpoint=%s model_key=%s step=%s domain=%s images=%d device=%s",
+                args.checkpoint, key, step, args.domain.upper(), len(loader.dataset), device,
+            )
+            model, class_names = _build_model_from_checkpoint(
+                checkpoint,
+                device,
+                args.score_thresh,
+                key,
+                checkpoint_path=args.checkpoint,
+            )
+            result[key] = _evaluate_loaded_model(
+                model,
+                class_names,
+                loader,
+                device,
+                coco_cls=COCO,
+                coco_eval_cls=COCOeval,
+                model_key=key,
+            )
+            del model
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+        _print_comparison_table(result, class_names)
+    else:
+        raise ValueError(
+            f"Unsupported model_key {model_key!r}; expected one of "
+            f"{(*MODEL_KEYS, *MODEL_KEY_GROUPS)}"
+        )
+
     if args.output:
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(
-            json.dumps(metrics, indent=2, sort_keys=True), encoding="utf-8"
+            json.dumps(result, indent=2, sort_keys=True), encoding="utf-8"
         )
         logger.info("Metrics saved -> %s", output_path)
-    return metrics
+    return result
 
 
 def parse_args(argv=None):
@@ -245,6 +368,14 @@ def parse_args(argv=None):
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--data-root", "--data_root", dest="data_root", required=True)
     parser.add_argument("--domain", choices=("ir", "rgb"), default="ir")
+    parser.add_argument(
+        "--model-key",
+        "--model_key",
+        dest="model_key",
+        choices=(*MODEL_KEYS, *MODEL_KEY_GROUPS),
+        default="student",
+        help="Checkpoint weights to evaluate: student, ir_teacher, rgb_teacher, teachers, or all",
+    )
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--device", default="cuda")
