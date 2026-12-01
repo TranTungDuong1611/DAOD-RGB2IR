@@ -116,6 +116,10 @@ class KaggleNotebookTests(unittest.TestCase):
         )
         self.assertEqual(SETTINGS["color_consistency_levels"], defaults.loss.color_consistency_levels)
         self.assertEqual(SETTINGS["color_consistency_level_weights"], defaults.loss.color_consistency_level_weights)
+        self.assertEqual(
+            SETTINGS["bridge_ir_real_rgb_weights"],
+            defaults.gan_bridge.ir_real_rgb_teacher_weights,
+        )
         self.assertEqual(SETTINGS["blur_prob"], defaults.aug.blur_prob)
         self.assertEqual(SETTINGS["brightness_prob"], defaults.aug.brightness_prob)
         self.assertEqual(SETTINGS["contrast_prob"], defaults.aug.contrast_prob)
@@ -187,6 +191,7 @@ assert cfg.gan_bridge.checkpoint == "/kaggle/input/datasets/phamduccuong05/flses
 assert cfg.gan_bridge.saga_student_alphas == (1.0, 0.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teacher_alphas == (1.0, 1.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
+assert cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.4, 0.3)
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
 assert cfg.loss.color_consistency_weight == 3.0
 assert cfg.loss.gan_feature_consistency_weight == 1.5
@@ -330,6 +335,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "bridge_saga_student_alphas": (1.0, 0.0, 0.0, 0.0, 0.0),
             "bridge_saga_teacher_alphas": (1.0, 1.0, 0.0, 0.0, 0.0),
             "bridge_saga_teachers": ("none", "rgb", "ir", "ir", "ir"),
+            "bridge_ir_real_rgb_weights": (0.0, 0.0, 0.45, 0.35, 0.25),
         })
         cfg = build_training_config(args)
         self.assertEqual(cfg.workflow, "gan_bridge")
@@ -354,6 +360,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.optimizer.min_lr_ratio, 0.2)
         self.assertEqual(cfg.bridge_schedule.phase_fractions, (0.1, 0.3, 0.5, 0.7, 1.0))
         self.assertEqual(cfg.gan_bridge.source_sup_weight, 0.75)
+        self.assertEqual(cfg.gan_bridge.ir_real_rgb_teacher_weights, (0.0, 0.0, 0.45, 0.35, 0.25))
 
     def test_save_bridge_preview_renders_three_columns_and_restores_rng(self):
         from models.cyclegan_generator import CycleGANGenerator
