@@ -38,8 +38,15 @@ def make_training_args(settings):
         "domain_sampling": "--domain-sampling",
         "color_consistency_weight": "--color-consistency-weight",
         "gan_feature_consistency_weight": "--gan-feature-consistency-weight",
+        "feature_consistency_stage5_scale": "--feature-consistency-stage5-scale",
         "color_consistency_levels": "--color-consistency-levels",
         "color_consistency_level_weights": "--color-consistency-level-weights",
+        "blur_prob": "--blur-prob",
+        "brightness_prob": "--brightness-prob",
+        "contrast_prob": "--contrast-prob",
+        "mic_prob": "--mic-prob",
+        "mic_patch_size": "--mic-patch-size",
+        "mic_mask_ratio": "--mic-mask-ratio",
         "gan_weights": "--gan-weights",
         "bridge_ratios": "--bridge-ratios",
         "bridge_phase_fractions": "--bridge-phase-fractions",
@@ -70,8 +77,6 @@ def make_training_args(settings):
                 argv.extend(str(item) for item in value)
             else:
                 argv.append(str(value))
-    if settings.get("feature_consistency_stage5", False):
-        argv.append("--feature-consistency-stage5")
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -252,7 +257,7 @@ def preflight(args, manifest=None):
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
         f"fc_weights=(inter={config.loss.color_consistency_weight:g}, "
         f"gan={config.loss.gan_feature_consistency_weight:g}, "
-        f"stage5={config.loss.feature_consistency_stage5}) outputs={output}"
+        f"stage5_scale={config.loss.feature_consistency_stage5_scale:g}) outputs={output}"
     )
     rgb_t, ir_t = config.distill.rgb_teacher, config.distill.ir_teacher
     print(

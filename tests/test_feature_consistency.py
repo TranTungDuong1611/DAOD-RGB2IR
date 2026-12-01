@@ -87,7 +87,9 @@ def test_no_valid_objects_produces_finite_zero_with_student_gradient():
     {"gan_feature_consistency_weight": -0.1},
     {"gan_feature_consistency_weight": float("inf")},
     {"gan_feature_consistency_weight": False},
-    {"feature_consistency_stage5": 1},
+    {"feature_consistency_stage5_scale": -0.5},
+    {"feature_consistency_stage5_scale": float("nan")},
+    {"feature_consistency_stage5_scale": True},
     {"color_consistency_levels": ("p3", "p3")},
     {"color_consistency_levels": ("p6",)},
     {"color_consistency_level_weights": (1, 1)},
@@ -145,35 +147,40 @@ def test_curriculum_policy_only_enables_color_on_source_appearance_routes(step, 
     assert plan.feature_consistency_weight == (weight if enabled else 0.0)
 
 
-@pytest.mark.parametrize("stage_idx,domain,stage5_flag,expected_weight", [
+@pytest.mark.parametrize("stage_idx,domain,stage5_scale,expected_weight", [
     # Stage 1 (warmup) -> always 0
-    (0, "rgb", False, 0.0),
+    (0, "rgb", 0.5, 0.0),
     # Stage 2 -> intermediate=3.0, ir_gan=1.5, rgb=0
-    (1, "rgb", False, 0.0),
-    (1, "saga", False, 3.0),
-    (1, "ir_gan", False, 1.5),
+    (1, "rgb", 0.5, 0.0),
+    (1, "saga", 0.5, 3.0),
+    (1, "ir_gan", 0.5, 1.5),
     # Stage 3 -> intermediate=3.0, ir_gan=1.5, rgb/ir_real=0
-    (2, "rgb", False, 0.0),
-    (2, "saga", False, 3.0),
-    (2, "ir_gan", False, 1.5),
-    (2, "ir_real", False, 0.0),
+    (2, "rgb", 0.5, 0.0),
+    (2, "saga", 0.5, 3.0),
+    (2, "ir_gan", 0.5, 1.5),
+    (2, "ir_real", 0.5, 0.0),
     # Stage 4 -> intermediate=3.0, ir_gan=1.5, rgb/ir_real=0
-    (3, "saga", False, 3.0),
-    (3, "ir_gan", False, 1.5),
-    (3, "ir_real", False, 0.0),
-    # Stage 5 (default off) -> all 0
-    (4, "rgb", False, 0.0),
-    (4, "saga", False, 0.0),
-    (4, "ir_gan", False, 0.0),
-    (4, "ir_real", False, 0.0),
-    # Stage 5 (opt-in flag on) -> intermediate=3.0, ir_gan=1.5, rgb/ir_real=0
-    (4, "rgb", True, 0.0),
-    (4, "saga", True, 3.0),
-    (4, "ir_gan", True, 1.5),
-    (4, "ir_real", True, 0.0),
+    (3, "saga", 0.5, 3.0),
+    (3, "ir_gan", 0.5, 1.5),
+    (3, "ir_real", 0.5, 0.0),
+    # Stage 5 (default scale=0.5) -> intermediate=1.5, ir_gan=0.75, rgb/ir_real=0
+    (4, "rgb", 0.5, 0.0),
+    (4, "saga", 0.5, 1.5),
+    (4, "ir_gan", 0.5, 0.75),
+    (4, "ir_real", 0.5, 0.0),
+    # Stage 5 (scale=0.0 disables FC) -> all 0
+    (4, "rgb", 0.0, 0.0),
+    (4, "saga", 0.0, 0.0),
+    (4, "ir_gan", 0.0, 0.0),
+    (4, "ir_real", 0.0, 0.0),
+    # Stage 5 (scale=1.0 keeps full weights) -> intermediate=3.0, ir_gan=1.5, rgb/ir_real=0
+    (4, "rgb", 1.0, 0.0),
+    (4, "saga", 1.0, 3.0),
+    (4, "ir_gan", 1.0, 1.5),
+    (4, "ir_real", 1.0, 0.0),
 ])
 def test_gan_bridge_policy_applies_feature_consistency_per_stage_and_domain(
-    stage_idx, domain, stage5_flag, expected_weight,
+    stage_idx, domain, stage5_scale, expected_weight,
 ):
     if stage_idx == 0:
         ratios = ((1, 0, 0, 0),) * 5
@@ -183,7 +190,7 @@ def test_gan_bridge_policy_applies_feature_consistency_per_stage_and_domain(
     config = TrainingConfig(
         workflow="gan_bridge",
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
-        loss=LossConfig(feature_consistency_stage5=stage5_flag),
+        loss=LossConfig(feature_consistency_stage5_scale=stage5_scale),
         total_iters=10,
         bridge_schedule=BridgeScheduleConfig(phase_ratios=ratios),
     )
@@ -200,7 +207,7 @@ def _make_real_fcos_bridge_trainer(
     domain: str,
     stage_idx: int,
     *,
-    stage5_flag: bool = False,
+    stage5_scale: float = 0.5,
     color_weight: float = 3.0,
     gan_fc_weight: float = 1.5,
 ):
@@ -216,12 +223,14 @@ def _make_real_fcos_bridge_trainer(
         loss=LossConfig(
             color_consistency_weight=color_weight,
             gan_feature_consistency_weight=gan_fc_weight,
-            feature_consistency_stage5=stage5_flag,
+            feature_consistency_stage5_scale=stage5_scale,
         ),
         randommono_clahe_bezier=RandomMonoCLAHEBezierConfig(
             clahe_clip_limit=0.0, clahe_strength=0.0, bezier_prob=0.0,
         ),
-        aug=AugConfig(hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0),
+        aug=AugConfig(
+            hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0, mic_prob=0.0,
+        ),
     )
     config.distill.rgb_teacher = schedule
     config.distill.ir_teacher = schedule
@@ -312,9 +321,21 @@ def test_stage3_intermediate_uses_ir_teacher_for_kd_and_rgb_teacher_for_feature_
     assert logs["loss_color_consistency"] > 0.0
 
 
-def test_stage5_disables_feature_consistency_by_default_and_respects_opt_in_flag():
+def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full_scale():
+    # Default scale=0.5: saga=1.5, ir_gan=0.75, ir_real=0.0.
+    for domain, expected_weight in (("saga", 1.5), ("ir_gan", 0.75)):
+        trainer, rgb_images, _ = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.5)
+        with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
+            logs = trainer.train_one_iteration()
+        assert fwd.call_count == 2
+        assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
+        torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
+        assert logs["feature_consistency_weight"] == expected_weight
+        assert logs["loss_color_consistency"] > 0.0
+
+    # Zero scale disables FC in Stage 5 across all domains.
     for domain in ("saga", "ir_gan", "ir_real"):
-        trainer, _, _ = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_flag=False)
+        trainer, _, _ = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.0)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
             logs = trainer.train_one_iteration()
         assert fwd.call_count == 1
@@ -322,14 +343,21 @@ def test_stage5_disables_feature_consistency_by_default_and_respects_opt_in_flag
         assert logs["feature_consistency_weight"] == 0.0
         assert "loss_color_consistency" not in logs
 
-    trainer_on, rgb_images, _ = _make_real_fcos_bridge_trainer("ir_gan", stage_idx=4, stage5_flag=True)
+    # Full scale=1.0 retains the full Stage 2-4 weights.
+    trainer_full, rgb_images, _ = _make_real_fcos_bridge_trainer("ir_gan", stage_idx=4, stage5_scale=1.0)
     with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
-        logs_on = trainer_on.train_one_iteration()
+        logs_full = trainer_full.train_one_iteration()
     assert fwd.call_count == 2
-    assert fwd.call_args_list[1].args[0] is trainer_on.rgb_teacher
+    assert fwd.call_args_list[1].args[0] is trainer_full.rgb_teacher
     torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
-    assert logs_on["feature_consistency_weight"] == 1.5
-    assert logs_on["loss_color_consistency"] > 0.0
+    assert logs_full["feature_consistency_weight"] == 1.5
+    assert logs_full["loss_color_consistency"] > 0.0
+
+
+def test_loss_config_rejects_invalid_stage5_scale():
+    for bad in (-0.1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            LossConfig(feature_consistency_stage5_scale=bad)
 
 
 def test_cli_parses_feature_consistency_options():
@@ -337,13 +365,13 @@ def test_cli_parses_feature_consistency_options():
         "--data_root", "synthetic",
         "--color-consistency-weight", "0.2",
         "--gan-feature-consistency-weight", "0.08",
-        "--feature-consistency-stage5",
+        "--feature-consistency-stage5-scale", "0.25",
         "--color-consistency-levels", "p3", "p4",
         "--color-consistency-level-weights", "2", "1",
     ])
     loss = build_training_config(args).loss
     assert loss.color_consistency_weight == 0.2
     assert loss.gan_feature_consistency_weight == 0.08
-    assert loss.feature_consistency_stage5 is True
+    assert loss.feature_consistency_stage5_scale == 0.25
     assert loss.color_consistency_levels == ("p3", "p4")
     assert loss.color_consistency_level_weights == (2.0, 1.0)

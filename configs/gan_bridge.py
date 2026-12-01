@@ -17,7 +17,7 @@ class BridgeScheduleConfig:
         (5, 3, 2, 0),
         (3, 3, 3, 1),
         (2, 2, 4, 2),
-        (1, 1, 2, 6),
+        (2, 1, 3, 4),
     )
     phase_fractions: Tuple[float, ...] = (0.2, 0.4, 0.6, 0.8, 1.0)
 

@@ -24,7 +24,7 @@ class LossConfig:
     weight_uhl: float = 1.0
     color_consistency_weight: float = 3.0
     gan_feature_consistency_weight: float = 1.5
-    feature_consistency_stage5: bool = False
+    feature_consistency_stage5_scale: float = 0.5
     color_consistency_levels: Tuple[str, ...] = ("p3", "p4", "p5")
     color_consistency_level_weights: Tuple[float, ...] = (1.0, 1.0, 1.0)
 
@@ -53,12 +53,11 @@ class LossConfig:
             "sup_weight_quality",
             "color_consistency_weight",
             "gan_feature_consistency_weight",
+            "feature_consistency_stage5_scale",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
-        if not isinstance(self.feature_consistency_stage5, bool):
-            raise ValueError("feature_consistency_stage5 must be a boolean")
         levels = self.color_consistency_levels
         weights = self.color_consistency_level_weights
         if not levels or len(set(levels)) != len(levels) or any(level not in {"p3", "p4", "p5"} for level in levels):

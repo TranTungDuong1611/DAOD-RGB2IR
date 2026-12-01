@@ -199,11 +199,12 @@ def resolve_step(
         and route.use_gt
     ):
         if config.workflow == "gan_bridge":
-            if stage < 4 or config.loss.feature_consistency_stage5:
+            stage_scale = 1.0 if stage < 4 else config.loss.feature_consistency_stage5_scale
+            if stage_scale > 0.0:
                 if domain == "saga" and student_alpha is not None and student_alpha < 1.0:
-                    feature_consistency_weight = config.loss.color_consistency_weight
+                    feature_consistency_weight = config.loss.color_consistency_weight * stage_scale
                 elif domain == "ir_gan":
-                    feature_consistency_weight = config.loss.gan_feature_consistency_weight
+                    feature_consistency_weight = config.loss.gan_feature_consistency_weight * stage_scale
         elif student_alpha is not None and student_alpha < 1.0:
             feature_consistency_weight = config.loss.color_consistency_weight
 

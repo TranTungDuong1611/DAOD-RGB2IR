@@ -86,12 +86,12 @@ def test_bridge_resolves_each_domain_at_each_adaptation_stage(stage, domain):
         assert plan.teacher_alpha == (1, 1, 0, 0, 0)[stage]
     else:
         assert (plan.student_alpha, plan.teacher_alpha) == (None, None)
+    stage_scale = 1.0 if stage < 4 else config.loss.feature_consistency_stage5_scale
     expected_fc_weight = 0.0
-    if stage < 4:
-        if domain == "saga":
-            expected_fc_weight = config.loss.color_consistency_weight
-        elif domain == "ir_gan":
-            expected_fc_weight = config.loss.gan_feature_consistency_weight
+    if domain == "saga":
+        expected_fc_weight = config.loss.color_consistency_weight * stage_scale
+    elif domain == "ir_gan":
+        expected_fc_weight = config.loss.gan_feature_consistency_weight * stage_scale
     assert plan.feature_consistency_weight == expected_fc_weight
     assert plan.supervised_weight == (
         .65 if stage == 4 and domain != "ir_real" else (1, 1, .8, .8, 1)[stage]

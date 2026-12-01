@@ -297,11 +297,11 @@ class BridgeTrainingTests(unittest.TestCase):
                 self.assertFalse(torch.equal(before, trainer.student.adapter.weight))
                 self.assertEqual(item["source_domain"], "rgb")
             logs.append(item)
-        expected = [(20, 0, 0, 0), (10, 6, 4, 0), (6, 6, 6, 2), (4, 4, 8, 4), (2, 2, 4, 12)]
+        expected = [(20, 0, 0, 0), (10, 6, 4, 0), (6, 6, 6, 2), (4, 4, 8, 4), (4, 2, 6, 8)]
         for stage in range(5):
             counts = Counter(item["domain"] for item in logs[stage * 20:(stage + 1) * 20])
             self.assertEqual(tuple(counts[d] for d in ("rgb", "saga", "ir_gan", "ir_real")), expected[stage])
-        self.assertEqual(len(trainer.data_flow.gan_translator.generator.inputs), 22)
+        self.assertEqual(len(trainer.data_flow.gan_translator.generator.inputs), 24)
         self.assertTrue(all(parameter.grad is None for parameter in trainer.data_flow.gan_translator.parameters()))
         optimized = {id(p) for group in trainer.optimizer.param_groups for p in group["params"]}
         self.assertTrue(optimized.isdisjoint(id(p) for p in trainer.data_flow.gan_translator.parameters()))

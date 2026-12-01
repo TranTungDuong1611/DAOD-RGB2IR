@@ -110,9 +110,18 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["bezier_invert_prob"], defaults.randommono_clahe_bezier.bezier_invert_prob)
         self.assertEqual(SETTINGS["color_consistency_weight"], defaults.loss.color_consistency_weight)
         self.assertEqual(SETTINGS["gan_feature_consistency_weight"], defaults.loss.gan_feature_consistency_weight)
-        self.assertEqual(SETTINGS["feature_consistency_stage5"], defaults.loss.feature_consistency_stage5)
+        self.assertEqual(
+            SETTINGS["feature_consistency_stage5_scale"],
+            defaults.loss.feature_consistency_stage5_scale,
+        )
         self.assertEqual(SETTINGS["color_consistency_levels"], defaults.loss.color_consistency_levels)
         self.assertEqual(SETTINGS["color_consistency_level_weights"], defaults.loss.color_consistency_level_weights)
+        self.assertEqual(SETTINGS["blur_prob"], defaults.aug.blur_prob)
+        self.assertEqual(SETTINGS["brightness_prob"], defaults.aug.brightness_prob)
+        self.assertEqual(SETTINGS["contrast_prob"], defaults.aug.contrast_prob)
+        self.assertEqual(SETTINGS["mic_prob"], defaults.aug.mic_prob)
+        self.assertEqual(SETTINGS["mic_patch_size"], defaults.aug.mic_patch_size)
+        self.assertEqual(SETTINGS["mic_mask_ratio"], defaults.aug.mic_mask_ratio)
         self.assertEqual(SETTINGS["lr_decay_start_fraction"], defaults.optimizer.cosine_decay_start_fraction)
         self.assertEqual(SETTINGS["min_lr_ratio"], defaults.optimizer.min_lr_ratio)
         self.assertEqual(SETTINGS["total_iters"], defaults.total_iters)
@@ -181,7 +190,14 @@ assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
 assert cfg.loss.color_consistency_weight == 3.0
 assert cfg.loss.gan_feature_consistency_weight == 1.5
-assert cfg.loss.feature_consistency_stage5 is False
+assert cfg.loss.feature_consistency_stage5_scale == 0.5
+assert cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
+assert cfg.aug.blur_prob == 0.25
+assert cfg.aug.brightness_prob == 0.5
+assert cfg.aug.contrast_prob == 0.5
+assert cfg.aug.mic_prob == 0.8
+assert cfg.aug.mic_patch_size == 32
+assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
 assert cfg.optimizer.min_lr_ratio == 0.25
@@ -287,12 +303,18 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "bezier_invert_prob": 0.1,
             "color_consistency_weight": 2.5,
             "gan_feature_consistency_weight": 1.25,
-            "feature_consistency_stage5": True,
+            "feature_consistency_stage5_scale": 0.75,
             "color_consistency_levels": ("p3", "p4"),
             "color_consistency_level_weights": (2.0, 1.0),
+            "blur_prob": 0.15,
+            "brightness_prob": 0.4,
+            "contrast_prob": 0.45,
+            "mic_prob": 0.65,
+            "mic_patch_size": 16,
+            "mic_mask_ratio": 0.25,
             "lr_decay_start_fraction": 0.7,
             "min_lr_ratio": 0.2,
-            "bridge_ratios": ((10, 0, 0, 0), (5, 3, 2, 0), (3, 3, 3, 1), (2, 2, 4, 2), (1, 1, 2, 6)),
+            "bridge_ratios": ((10, 0, 0, 0), (5, 3, 2, 0), (3, 3, 3, 1), (2, 2, 4, 2), (2, 1, 3, 4)),
             "bridge_phase_fractions": (0.1, 0.3, 0.5, 0.7, 1.0),
             "bridge_source_sup_weight": 0.75,
             "bridge_saga_student_alphas": (1.0, 0.0, 0.0, 0.0, 0.0),
@@ -309,9 +331,15 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.randommono_clahe_bezier.bezier_invert_prob, 0.1)
         self.assertEqual(cfg.loss.color_consistency_weight, 2.5)
         self.assertEqual(cfg.loss.gan_feature_consistency_weight, 1.25)
-        self.assertTrue(cfg.loss.feature_consistency_stage5)
+        self.assertEqual(cfg.loss.feature_consistency_stage5_scale, 0.75)
         self.assertEqual(cfg.loss.color_consistency_levels, ("p3", "p4"))
         self.assertEqual(cfg.loss.color_consistency_level_weights, (2.0, 1.0))
+        self.assertEqual(cfg.aug.blur_prob, 0.15)
+        self.assertEqual(cfg.aug.brightness_prob, 0.4)
+        self.assertEqual(cfg.aug.contrast_prob, 0.45)
+        self.assertEqual(cfg.aug.mic_prob, 0.65)
+        self.assertEqual(cfg.aug.mic_patch_size, 16)
+        self.assertEqual(cfg.aug.mic_mask_ratio, 0.25)
         self.assertEqual(cfg.optimizer.cosine_decay_start_fraction, 0.7)
         self.assertEqual(cfg.optimizer.min_lr_ratio, 0.2)
         self.assertEqual(cfg.bridge_schedule.phase_fractions, (0.1, 0.3, 0.5, 0.7, 1.0))

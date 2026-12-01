@@ -103,7 +103,7 @@ def build_training_config(args) -> TrainingConfig:
         loss=LossConfig(
             color_consistency_weight=args.color_consistency_weight,
             gan_feature_consistency_weight=args.gan_feature_consistency_weight,
-            feature_consistency_stage5=args.feature_consistency_stage5,
+            feature_consistency_stage5_scale=args.feature_consistency_stage5_scale,
             color_consistency_levels=tuple(args.color_consistency_levels),
             color_consistency_level_weights=tuple(args.color_consistency_level_weights),
         ),
@@ -119,6 +119,9 @@ def build_training_config(args) -> TrainingConfig:
             blur_prob=args.blur_prob,
             brightness_prob=args.brightness_prob,
             contrast_prob=args.contrast_prob,
+            mic_prob=args.mic_prob,
+            mic_patch_size=args.mic_patch_size,
+            mic_mask_ratio=args.mic_mask_ratio,
         ),
         # Dataset location and loader settings used by bootstrap's factories.
         data=DataConfig(root=args.data_root),
@@ -366,9 +369,9 @@ def parse_args(argv=None):
         help="Object feature consistency weight on ir_gan views toward RGB teacher; 0 disables it",
     )
     parser.add_argument(
-        "--feature-consistency-stage5", action="store_true",
-        default=defaults.loss.feature_consistency_stage5,
-        help="Keep feature consistency active in Stage 5 of gan_bridge (disabled by default)",
+        "--feature-consistency-stage5-scale", type=float,
+        default=defaults.loss.feature_consistency_stage5_scale,
+        help="Scale factor for Stage 5 feature consistency weights (0 disables it, 0.5 halves it)",
     )
     parser.add_argument(
         "--color-consistency-levels", choices=("p3", "p4", "p5"), nargs="+",
@@ -391,6 +394,18 @@ def parse_args(argv=None):
     parser.add_argument("--blur-prob", type=float, default=defaults.aug.blur_prob)
     parser.add_argument("--brightness-prob", type=float, default=defaults.aug.brightness_prob)
     parser.add_argument("--contrast-prob", type=float, default=defaults.aug.contrast_prob)
+    parser.add_argument(
+        "--mic-prob", type=float, default=defaults.aug.mic_prob,
+        help="Probability of applying Small-Patch MIC to each unlabeled ir_real student image",
+    )
+    parser.add_argument(
+        "--mic-patch-size", type=int, default=defaults.aug.mic_patch_size,
+        help="Square patch size in pixels for Small-Patch MIC on ir_real",
+    )
+    parser.add_argument(
+        "--mic-mask-ratio", type=float, default=defaults.aug.mic_mask_ratio,
+        help="Fraction of patches masked per image during Small-Patch MIC",
+    )
     parser.add_argument("--eval_every", type=int, default=defaults.eval_period)
     # Audit labels are independent of supervised targets and student validation.
     parser.add_argument("--eval-pseudo-labels", action="store_true", default=defaults.pseudo_label_eval.enabled,

@@ -1,4 +1,5 @@
 from torchvision import transforms as T
+import math
 import torch
 import random
 import torchvision.transforms.functional as TF
@@ -74,24 +75,77 @@ class StudentAugmentor:
 
     def apply_photometric_aug(self, images: torch.Tensor) -> torch.Tensor:
         """
-        Applies blur, brightness, and contrast adjustments.
+        Applies blur, brightness, and contrast adjustments independently per image.
         This does NOT affect bounding box coordinates.
         """
-        # 1. Gaussian Blur
-        if random.random() < self.cfg.blur_prob:
-            sigma = random.uniform(0.1, self.cfg.blur_sigma_max)
-            # kernel_size must be odd
-            images = TF.gaussian_blur(images, kernel_size=[3, 3], sigma=[sigma, sigma])
+        if images.ndim != 4:
+            raise ValueError(f"Expected 4D [B, C, H, W] batch tensor, got shape {tuple(images.shape)}")
+        if images.shape[0] == 0:
+            return images.clone()
 
-        # 2. Brightness
-        if random.random() < self.cfg.brightness_prob:
-            factor = 1.0 + random.uniform(-self.cfg.brightness_mag, self.cfg.brightness_mag)
-            images = torch.clamp(images * factor, 0.0, 1.0)
+        augmented = []
+        for image in images:
+            img = image
+            # 1. Gaussian Blur
+            if random.random() < self.cfg.blur_prob:
+                sigma = random.uniform(0.1, self.cfg.blur_sigma_max)
+                # kernel_size must be odd
+                img = TF.gaussian_blur(img, kernel_size=[3, 3], sigma=[sigma, sigma])
 
-        # 3. Contrast
-        if random.random() < self.cfg.contrast_prob:
-            mean = images.mean(dim=[-1, -2], keepdim=True)
-            factor = 1.0 + random.uniform(-self.cfg.contrast_mag, self.cfg.contrast_mag)
-            images = torch.clamp((images - mean) * factor + mean, 0.0, 1.0)
+            # 2. Brightness
+            if random.random() < self.cfg.brightness_prob:
+                factor = 1.0 + random.uniform(-self.cfg.brightness_mag, self.cfg.brightness_mag)
+                img = torch.clamp(img * factor, 0.0, 1.0)
 
-        return images
+            # 3. Contrast
+            if random.random() < self.cfg.contrast_prob:
+                mean = img.mean(dim=[-1, -2], keepdim=True)
+                factor = 1.0 + random.uniform(-self.cfg.contrast_mag, self.cfg.contrast_mag)
+                img = torch.clamp((img - mean) * factor + mean, 0.0, 1.0)
+
+            augmented.append(img.clone() if img is image else img)
+
+        return torch.stack(augmented, dim=0)
+
+    def apply_mic_mask(self, images: torch.Tensor) -> torch.Tensor:
+        """
+        Applies Small-Patch Masked Image Consistency (MIC) independently per image.
+        Masked patches are filled with each image's per-channel mean intensity.
+        """
+        if images.ndim != 4:
+            raise ValueError(f"Expected 4D [B, C, H, W] batch tensor, got shape {tuple(images.shape)}")
+        if (
+            images.shape[0] == 0
+            or self.cfg.mic_prob <= 0.0
+            or self.cfg.mic_mask_ratio <= 0.0
+        ):
+            return images.clone()
+
+        _, _, height, width = images.shape
+        patch_size = self.cfg.mic_patch_size
+        grid_h = math.ceil(height / patch_size)
+        grid_w = math.ceil(width / patch_size)
+        if grid_h * grid_w <= 1:
+            return images.clone()
+
+        outputs = []
+        for image in images:
+            if random.random() >= self.cfg.mic_prob:
+                outputs.append(image.clone())
+                continue
+            patch_mask = (
+                torch.rand((grid_h, grid_w), device=images.device)
+                < self.cfg.mic_mask_ratio
+            )
+            if patch_mask.all():
+                flat_idx = random.randrange(grid_h * grid_w)
+                patch_mask.view(-1)[flat_idx] = False
+            pixel_mask = (
+                patch_mask
+                .repeat_interleave(patch_size, dim=0)
+                .repeat_interleave(patch_size, dim=1)[:height, :width]
+            )
+            fill = image.mean(dim=(-2, -1), keepdim=True)
+            outputs.append(torch.where(pixel_mask.unsqueeze(0), fill, image))
+
+        return torch.stack(outputs, dim=0)
