@@ -33,30 +33,40 @@ from training.gan_bridge import FrozenGANTranslator
 from training.step_policy import resolve_step
 
 
-def feature_pair(*, empty=False):
+def feature_pair(*, empty=False, boxes=None):
     student, teacher = [], []
-    for size in (8, 4, 2):
+    for size in (32, 16, 8):
         s = torch.zeros(1, 2, size, size)
         t = torch.zeros_like(s)
         s[:, 0] = 1
         t[:, 1] = 1
         student.append(s.requires_grad_())
         teacher.append(t.requires_grad_())
+    if boxes is None:
+        boxes = torch.empty(0, 4) if empty else torch.tensor([[0.0, 0.0, 64.0, 64.0]])
     return ObjectFeaturePair(
         tuple(student),
         tuple(teacher),
-        ({"boxes": torch.empty(0, 4) if empty else torch.tensor([[0.0, 0.0, 64.0, 64.0]])},),
+        ({"boxes": boxes},),
         (1 / 8, 1 / 16, 1 / 32),
         ("p3", "p4", "p5"),
     )
 
 
-def test_criterion_averages_levels_and_backpropagates_only_to_student():
+def test_criterion_legacy_all_assignment_averages_levels_and_backpropagates_only_to_student():
     pair = feature_pair()
-    result = DetectionLossCriterion().color_consistency(pair, level_weights=(1, 1, 1))
+    result = DetectionLossCriterion().color_consistency(
+        pair, level_weights=(1, 1, 1), assignment="all", grid_size=1, metric="l1",
+    )
     loss = result.losses["loss_color_consistency"]
     torch.testing.assert_close(loss, torch.tensor(1.0))
-    assert set(result.metrics) == {"color_loss_p3", "color_loss_p4", "color_loss_p5", "color_objects"}
+    assert set(result.metrics) == {
+        "color_loss_p3", "color_loss_p4", "color_loss_p5",
+        "color_objects", "color_objects_p3", "color_objects_p4", "color_objects_p5",
+    }
+    assert result.metrics["color_objects_p3"] == 1
+    assert result.metrics["color_objects_p4"] == 1
+    assert result.metrics["color_objects_p5"] == 1
     loss.backward()
     for student, teacher in zip(pair.student, pair.teacher):
         assert student.grad is not None and student.grad.abs().sum() > 0
@@ -64,10 +74,117 @@ def test_criterion_averages_levels_and_backpropagates_only_to_student():
 
 
 def test_criterion_uses_normalized_level_weights_and_object_embeddings():
-    pair = feature_pair()
+    # Three boxes spanning P3 (<112), P4 ([112,224)), and P5 (>=224).
+    boxes = torch.tensor([
+        [0.0, 0.0, 64.0, 64.0],
+        [0.0, 0.0, 160.0, 160.0],
+        [0.0, 0.0, 240.0, 240.0],
+    ])
+    pair = feature_pair(boxes=boxes)
     teacher = (pair.teacher[0], pair.student[1].detach() * 7, pair.teacher[2])
     result = DetectionLossCriterion().color_consistency(replace(pair, teacher=teacher), level_weights=(1, 2, 3))
+    # P3 cosine=1, P4 cosine=0 (scale-invariant), P5 cosine=1 -> (1*1 + 2*0 + 3*1) / 6 = 2/3.
     torch.testing.assert_close(result.losses["loss_color_consistency"], torch.tensor(2 / 3))
+    assert result.metrics["color_objects"] == 3
+    assert result.metrics["color_objects_p3"] == 1
+    assert result.metrics["color_objects_p4"] == 1
+    assert result.metrics["color_objects_p5"] == 1
+
+
+def test_canonical_fpn_assignment_routes_by_scale_and_renormalizes_active_levels():
+    # Only small (P3: 48px) and medium (P4: 160px) boxes -> P5 is empty.
+    boxes = torch.tensor([
+        [0.0, 0.0, 48.0, 48.0],
+        [0.0, 0.0, 160.0, 160.0],
+    ])
+    pair = feature_pair(boxes=boxes)
+    # P3: orthogonal (cosine=1.0), P4: identical direction (cosine=0.0), P5: empty (0 boxes).
+    teacher = (pair.teacher[0], pair.student[1].detach(), pair.teacher[2])
+    result = DetectionLossCriterion().color_consistency(
+        replace(pair, teacher=teacher), level_weights=(1, 3, 10),
+    )
+    # Active-level normalization divides only by w_p3 + w_p4 = 4 (ignores empty P5 weight=10).
+    torch.testing.assert_close(result.losses["loss_color_consistency"], torch.tensor(1 / 4))
+    assert result.metrics["color_objects_p3"] == 1
+    assert result.metrics["color_objects_p4"] == 1
+    assert result.metrics["color_objects_p5"] == 0
+    result.losses["loss_color_consistency"].backward()
+    assert pair.student[0].grad.abs().sum() > 0
+    assert pair.student[1].grad is not None
+    # Empty P5 still stays connected with zero gradient (DDP-safe) and receives zero noise.
+    assert pair.student[2].grad is not None and pair.student[2].grad.abs().sum() == 0
+    assert all(t.grad is None for t in pair.teacher)
+
+
+def test_canonical_fpn_assignment_handles_zero_weight_active_level_and_subsets():
+    pair = feature_pair(boxes=torch.tensor([[0.0, 0.0, 48.0, 48.0]]))
+    # Only P3 has a box, but its level weight is 0 -> total must be exact zero, no leak.
+    result = DetectionLossCriterion().color_consistency(pair, level_weights=(0.0, 1.0, 1.0))
+    assert result.losses["loss_color_consistency"].item() == 0.0
+    result.losses["loss_color_consistency"].backward()
+    assert all(s.grad is not None and s.grad.abs().sum() == 0 for s in pair.student)
+
+    # Subset levels=("p3", "p4") snaps large box (>=224) to highest configured level ("p4").
+    subset_pair = ObjectFeaturePair(
+        pair.student[:2],
+        pair.teacher[:2],
+        ({"boxes": torch.tensor([[0.0, 0.0, 240.0, 240.0]])},),
+        pair.spatial_scales[:2],
+        ("p3", "p4"),
+    )
+    sub_res = DetectionLossCriterion().color_consistency(subset_pair, level_weights=(1.0, 1.0))
+    assert sub_res.metrics["color_objects_p3"] == 0
+    assert sub_res.metrics["color_objects_p4"] == 1
+    torch.testing.assert_close(sub_res.losses["loss_color_consistency"], torch.tensor(1.0))
+
+
+def test_spatial_grid_3x3_detects_part_inversion_missed_by_global_1x1():
+    # Box covers [0, 0, 96, 96] on P3 (12x12 feature region): top half [1,0], bottom half [0,1].
+    # Teacher flips top/bottom so both have IDENTICAL global spatial average [0.5, 0.5]!
+    s = torch.zeros(1, 2, 16, 16)
+    t = torch.zeros(1, 2, 16, 16)
+    s[:, 0, :6, :12] = 1.0
+    s[:, 1, 6:12, :12] = 1.0
+    t[:, 1, :6, :12] = 1.0
+    t[:, 0, 6:12, :12] = 1.0
+    pair = ObjectFeaturePair(
+        (s.requires_grad_(),),
+        (t,),
+        ({"boxes": torch.tensor([[0.0, 0.0, 96.0, 96.0]])},),
+        (1 / 8,),
+        ("p3",),
+    )
+    global_loss = DetectionLossCriterion().color_consistency(
+        pair, level_weights=(1.0,), grid_size=1, metric="cosine",
+    ).losses["loss_color_consistency"]
+    spatial_loss = DetectionLossCriterion().color_consistency(
+        pair, level_weights=(1.0,), grid_size=3, metric="cosine",
+    ).losses["loss_color_consistency"]
+    torch.testing.assert_close(global_loss, torch.tensor(0.0), atol=1e-5, rtol=0)
+    # Top row & bottom row of 3x3 grid are orthogonal (1.0), middle row matches (0.0) -> 2/3.
+    torch.testing.assert_close(spatial_loss, torch.tensor(2 / 3), atol=1e-5, rtol=0)
+
+
+def test_cosine_distance_opposite_vectors_and_high_dim_scale():
+    s = torch.zeros(1, 2, 16, 16)
+    t = torch.zeros(1, 2, 16, 16)
+    s[:, 0] = 1.0
+    t[:, 0] = -1.0
+    pair = ObjectFeaturePair(
+        (s.requires_grad_(),),
+        (t,),
+        ({"boxes": torch.tensor([[0.0, 0.0, 64.0, 64.0]])},),
+        (1 / 8,),
+        ("p3",),
+    )
+    cos_loss = DetectionLossCriterion().color_consistency(
+        pair, level_weights=(1.0,), grid_size=3, metric="cosine",
+    ).losses["loss_color_consistency"]
+    l1_loss = DetectionLossCriterion().color_consistency(
+        pair, level_weights=(1.0,), grid_size=3, metric="l1",
+    ).losses["loss_color_consistency"]
+    torch.testing.assert_close(cos_loss, torch.tensor(2.0))
+    torch.testing.assert_close(l1_loss, torch.tensor(1.0))
 
 
 def test_no_valid_objects_produces_finite_zero_with_student_gradient():
@@ -95,6 +212,16 @@ def test_no_valid_objects_produces_finite_zero_with_student_gradient():
     {"color_consistency_level_weights": (1, 1)},
     {"color_consistency_level_weights": (0, 0, 0)},
     {"color_consistency_level_weights": (1, float("inf"), 1)},
+    {"color_consistency_assignment": "nearest"},
+    {"color_consistency_canonical_scale": 0.0},
+    {"color_consistency_canonical_scale": -112.0},
+    {"color_consistency_canonical_scale": float("nan")},
+    {"color_consistency_canonical_scale": True},
+    {"color_consistency_grid_size": 0},
+    {"color_consistency_grid_size": -3},
+    {"color_consistency_grid_size": 1.5},
+    {"color_consistency_grid_size": True},
+    {"color_consistency_metric": "l2"},
 ])
 def test_loss_config_rejects_invalid_feature_consistency_settings(kwargs):
     with pytest.raises(ValueError):
@@ -150,33 +277,33 @@ def test_curriculum_policy_only_enables_color_on_source_appearance_routes(step, 
 @pytest.mark.parametrize("stage_idx,domain,stage5_scale,expected_weight", [
     # Stage 1 (warmup) -> always 0
     (0, "rgb", 0.5, 0.0),
-    # Stage 2 -> intermediate=3.0, ir_gan=1.5, rgb=0
+    # Stage 2 -> intermediate=0.5, ir_gan=0.25, rgb=0
     (1, "rgb", 0.5, 0.0),
-    (1, "saga", 0.5, 3.0),
-    (1, "ir_gan", 0.5, 1.5),
-    # Stage 3 -> intermediate=3.0, ir_gan=1.5, rgb/ir_real=0
+    (1, "saga", 0.5, 0.5),
+    (1, "ir_gan", 0.5, 0.25),
+    # Stage 3 -> intermediate=0.5, ir_gan=0.25, rgb/ir_real=0
     (2, "rgb", 0.5, 0.0),
-    (2, "saga", 0.5, 3.0),
-    (2, "ir_gan", 0.5, 1.5),
+    (2, "saga", 0.5, 0.5),
+    (2, "ir_gan", 0.5, 0.25),
     (2, "ir_real", 0.5, 0.0),
-    # Stage 4 -> intermediate=3.0, ir_gan=1.5, rgb/ir_real=0
-    (3, "saga", 0.5, 3.0),
-    (3, "ir_gan", 0.5, 1.5),
+    # Stage 4 -> intermediate=0.5, ir_gan=0.25, rgb/ir_real=0
+    (3, "saga", 0.5, 0.5),
+    (3, "ir_gan", 0.5, 0.25),
     (3, "ir_real", 0.5, 0.0),
-    # Stage 5 (default scale=0.5) -> intermediate=1.5, ir_gan=0.75, rgb/ir_real=0
+    # Stage 5 (default scale=0.5) -> intermediate=0.25, ir_gan=0.125, rgb/ir_real=0
     (4, "rgb", 0.5, 0.0),
-    (4, "saga", 0.5, 1.5),
-    (4, "ir_gan", 0.5, 0.75),
+    (4, "saga", 0.5, 0.25),
+    (4, "ir_gan", 0.5, 0.125),
     (4, "ir_real", 0.5, 0.0),
     # Stage 5 (scale=0.0 disables FC) -> all 0
     (4, "rgb", 0.0, 0.0),
     (4, "saga", 0.0, 0.0),
     (4, "ir_gan", 0.0, 0.0),
     (4, "ir_real", 0.0, 0.0),
-    # Stage 5 (scale=1.0 keeps full weights) -> intermediate=3.0, ir_gan=1.5, rgb/ir_real=0
+    # Stage 5 (scale=1.0 keeps full weights) -> intermediate=0.5, ir_gan=0.25, rgb/ir_real=0
     (4, "rgb", 1.0, 0.0),
-    (4, "saga", 1.0, 3.0),
-    (4, "ir_gan", 1.0, 1.5),
+    (4, "saga", 1.0, 0.5),
+    (4, "ir_gan", 1.0, 0.25),
     (4, "ir_real", 1.0, 0.0),
 ])
 def test_gan_bridge_policy_applies_feature_consistency_per_stage_and_domain(
@@ -208,8 +335,8 @@ def _make_real_fcos_bridge_trainer(
     stage_idx: int,
     *,
     stage5_scale: float = 0.5,
-    color_weight: float = 3.0,
-    gan_fc_weight: float = 1.5,
+    color_weight: float = 0.5,
+    gan_fc_weight: float = 0.25,
 ):
     row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
     schedule = TeacherSchedule(phase1=(1.0, 0.0), phase2=(1.0, 0.0), phase3=(1.0, 0.0), phase4=(1.0, 0.0))
@@ -275,10 +402,13 @@ def test_stage2_intermediate_reuses_single_rgb_teacher_forward_for_kd_and_featur
     assert fwd.call_args.args[0] is trainer.rgb_teacher
     torch.testing.assert_close(fwd.call_args.args[1], rgb_images)
     assert logs["ema_target"] == "rgb"
-    assert logs["feature_consistency_weight"] == 3.0
+    assert logs["feature_consistency_weight"] == 0.5
     assert logs["loss_color_consistency"] > 0.0
-    expected = 3.0 * sum(logs[f"color_loss_{lvl}"] for lvl in ("p3", "p4", "p5")) / 3.0
-    assert logs["loss_color_consistency"] == pytest.approx(expected)
+    # Box [4,4,22,24] resized 2x -> [8,8,44,48] (sqrt(w*h)~38 < 112) -> routed only to P3.
+    assert logs["color_objects_p3"] == 1
+    assert logs["color_objects_p4"] == 0
+    assert logs["color_objects_p5"] == 0
+    assert logs["loss_color_consistency"] == pytest.approx(0.5 * logs["color_loss_p3"])
     assert all(p.grad is None for p in trainer.rgb_teacher.parameters())
     assert all(p.grad is None for p in trainer.ir_teacher.parameters())
 
@@ -295,10 +425,12 @@ def test_stage2_and_stage3_ir_gan_aligns_student_to_frozen_rgb_teacher_and_updat
         assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
         torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
         assert logs["ema_target"] == "ir"
-        assert logs["feature_consistency_weight"] == 1.5
+        assert logs["feature_consistency_weight"] == 0.25
         assert logs["loss_color_consistency"] > 0.0
-        expected = 1.5 * sum(logs[f"color_loss_{lvl}"] for lvl in ("p3", "p4", "p5")) / 3.0
-        assert logs["loss_color_consistency"] == pytest.approx(expected)
+        assert logs["color_objects_p3"] == 1
+        assert logs["color_objects_p4"] == 0
+        assert logs["color_objects_p5"] == 0
+        assert logs["loss_color_consistency"] == pytest.approx(0.25 * logs["color_loss_p3"])
         assert all(p.grad is None for p in trainer.rgb_teacher.parameters())
         assert all(p.grad is None for p in trainer.ir_teacher.parameters())
 
@@ -317,13 +449,13 @@ def test_stage3_intermediate_uses_ir_teacher_for_kd_and_rgb_teacher_for_feature_
     torch.testing.assert_close(ir_teacher_in[:, 0], ir_teacher_in[:, 1])
     torch.testing.assert_close(ir_teacher_in[:, 0], ir_teacher_in[:, 2])
     assert logs["ema_target"] == "ir"
-    assert logs["feature_consistency_weight"] == 3.0
+    assert logs["feature_consistency_weight"] == 0.5
     assert logs["loss_color_consistency"] > 0.0
 
 
 def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full_scale():
-    # Default scale=0.5: saga=1.5, ir_gan=0.75, ir_real=0.0.
-    for domain, expected_weight in (("saga", 1.5), ("ir_gan", 0.75)):
+    # Default scale=0.5: saga=0.25, ir_gan=0.125, ir_real=0.0.
+    for domain, expected_weight in (("saga", 0.25), ("ir_gan", 0.125)):
         trainer, rgb_images, _ = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.5)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
             logs = trainer.train_one_iteration()
@@ -350,7 +482,7 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
     assert fwd.call_count == 2
     assert fwd.call_args_list[1].args[0] is trainer_full.rgb_teacher
     torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
-    assert logs_full["feature_consistency_weight"] == 1.5
+    assert logs_full["feature_consistency_weight"] == 0.25
     assert logs_full["loss_color_consistency"] > 0.0
 
 
@@ -361,6 +493,14 @@ def test_loss_config_rejects_invalid_stage5_scale():
 
 
 def test_cli_parses_feature_consistency_options():
+    default_loss = build_training_config(parse_args(["--data_root", "synthetic"])).loss
+    assert default_loss.color_consistency_weight == 0.5
+    assert default_loss.gan_feature_consistency_weight == 0.25
+    assert default_loss.color_consistency_assignment == "fpn_canonical"
+    assert default_loss.color_consistency_canonical_scale == 112.0
+    assert default_loss.color_consistency_grid_size == 3
+    assert default_loss.color_consistency_metric == "cosine"
+
     args = parse_args([
         "--data_root", "synthetic",
         "--color-consistency-weight", "0.2",
@@ -368,6 +508,10 @@ def test_cli_parses_feature_consistency_options():
         "--feature-consistency-stage5-scale", "0.25",
         "--color-consistency-levels", "p3", "p4",
         "--color-consistency-level-weights", "2", "1",
+        "--color-consistency-assignment", "all",
+        "--color-consistency-canonical-scale", "128",
+        "--color-consistency-grid-size", "1",
+        "--color-consistency-metric", "l1",
     ])
     loss = build_training_config(args).loss
     assert loss.color_consistency_weight == 0.2
@@ -375,3 +519,7 @@ def test_cli_parses_feature_consistency_options():
     assert loss.feature_consistency_stage5_scale == 0.25
     assert loss.color_consistency_levels == ("p3", "p4")
     assert loss.color_consistency_level_weights == (2.0, 1.0)
+    assert loss.color_consistency_assignment == "all"
+    assert loss.color_consistency_canonical_scale == 128.0
+    assert loss.color_consistency_grid_size == 1
+    assert loss.color_consistency_metric == "l1"

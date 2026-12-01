@@ -106,6 +106,10 @@ def build_training_config(args) -> TrainingConfig:
             feature_consistency_stage5_scale=args.feature_consistency_stage5_scale,
             color_consistency_levels=tuple(args.color_consistency_levels),
             color_consistency_level_weights=tuple(args.color_consistency_level_weights),
+            color_consistency_assignment=args.color_consistency_assignment,
+            color_consistency_canonical_scale=args.color_consistency_canonical_scale,
+            color_consistency_grid_size=args.color_consistency_grid_size,
+            color_consistency_metric=args.color_consistency_metric,
         ),
         randommono_clahe_bezier=RandomMonoCLAHEBezierConfig(
             clahe_clip_limit=args.clahe_clip_limit,
@@ -380,6 +384,26 @@ def parse_args(argv=None):
     parser.add_argument(
         "--color-consistency-level-weights", type=float, nargs="+",
         default=defaults.loss.color_consistency_level_weights,
+    )
+    parser.add_argument(
+        "--color-consistency-assignment", choices=("fpn_canonical", "all"),
+        default=defaults.loss.color_consistency_assignment,
+        help="Assign each GT box to its canonical FPN level ('fpn_canonical') or to all levels ('all')",
+    )
+    parser.add_argument(
+        "--color-consistency-canonical-scale", type=float,
+        default=defaults.loss.color_consistency_canonical_scale,
+        help="Canonical box scale sqrt(w*h) mapped to P4 in fpn_canonical mode (P3<s, P4:[s,2s), P5>=2s)",
+    )
+    parser.add_argument(
+        "--color-consistency-grid-size", type=int,
+        default=defaults.loss.color_consistency_grid_size,
+        help="ROIAlign spatial grid size G for feature consistency (1=global vector, 3=3x3 spatial grid)",
+    )
+    parser.add_argument(
+        "--color-consistency-metric", choices=("cosine", "l1"),
+        default=defaults.loss.color_consistency_metric,
+        help="Distance metric on L2-normalized ROI features ('cosine' or 'l1')",
     )
     parser.add_argument("--hm-beta", type=float, default=defaults.distill.hm_beta)
     parser.add_argument("--un-regular-alpha", type=float, default=defaults.distill.un_regular_alpha)

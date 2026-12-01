@@ -53,11 +53,31 @@ class LossFlow:
             self._add(name, value, phase_weight, f"sup_{name}", weights=self._sup_weights)
 
     def color_consistency(
-        self, student, student_output, teacher_output, *, weight: float, levels, level_weights,
+        self,
+        student,
+        student_output,
+        teacher_output,
+        *,
+        weight: float,
+        levels,
+        level_weights,
+        assignment: str | None = None,
+        canonical_scale: float | None = None,
+        grid_size: int | None = None,
+        metric: str | None = None,
     ):
         """Accumulate multi-level object feature consistency with one explicit weight."""
+        kwargs = {"levels": levels, "level_weights": level_weights}
+        if assignment is not None:
+            kwargs["assignment"] = assignment
+        if canonical_scale is not None:
+            kwargs["canonical_scale"] = canonical_scale
+        if grid_size is not None:
+            kwargs["grid_size"] = grid_size
+        if metric is not None:
+            kwargs["metric"] = metric
         result = student.color_consistency_from_outputs(
-            student_output, teacher_output, levels=levels, level_weights=level_weights,
+            student_output, teacher_output, **kwargs,
         )
         for name, value in result.losses.items():
             self._add(name, value, weight, name)
