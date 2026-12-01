@@ -80,6 +80,8 @@ def build_training_config(args) -> TrainingConfig:
             hm_alpha=args.hm_alpha,
             hm_beta=args.hm_beta,
             un_regular_alpha=args.un_regular_alpha,
+            class_balance_min_share=args.kd_class_balance_share,
+            class_min_hm_scales=tuple(args.kd_class_min_hm_scales),
         ),
         curriculum=curriculum,
         bridge_schedule=BridgeScheduleConfig(
@@ -102,6 +104,7 @@ def build_training_config(args) -> TrainingConfig:
         ),
         ema=EMAConfig(alpha=args.ema_alpha, start_steps=args.ema_start),
         loss=LossConfig(
+            sup_box_loss_type=args.sup_box_loss_type,
             color_consistency_weight=args.color_consistency_weight,
             gan_feature_consistency_weight=args.gan_feature_consistency_weight,
             feature_consistency_stage5_scale=args.feature_consistency_stage5_scale,
@@ -125,7 +128,10 @@ def build_training_config(args) -> TrainingConfig:
             mic_mask_ratio=args.mic_mask_ratio,
         ),
         # Dataset location and loader settings used by bootstrap's factories.
-        data=DataConfig(root=args.data_root),
+        data=DataConfig(
+            root=args.data_root,
+            rgb_rfs_threshold=args.rgb_rfs_threshold,
+        ),
         loader=DataLoaderConfig(
             train=TrainLoaderConfig(
                 batch_size=args.batch_size,
@@ -366,6 +372,26 @@ def parse_args(argv=None):
         help="Fraction of phase-4 steps using supervised RGB; use 0 for IR-only",
     )
     parser.add_argument("--hm-alpha", type=float, default=defaults.distill.hm_alpha)
+    parser.add_argument(
+        "--sup-box-loss-type", choices=("iou", "giou"),
+        default=defaults.loss.sup_box_loss_type,
+        help="Box regression loss for supervised GT steps ('giou' or 'iou')",
+    )
+    parser.add_argument(
+        "--kd-class-balance-share", type=float,
+        default=defaults.distill.class_balance_min_share,
+        help="Minimum per-class top-K share reserved in KD selection (0 disables)",
+    )
+    parser.add_argument(
+        "--kd-class-min-hm-scales", type=float, nargs="+",
+        default=defaults.distill.class_min_hm_scales,
+        help="Per-class multipliers on min_hm for (person, car, bicycle) KD selection",
+    )
+    parser.add_argument(
+        "--rgb-rfs-threshold", type=float,
+        default=defaults.data.rgb_rfs_threshold,
+        help="LVIS Repeat Factor Sampling threshold for labeled RGB source loader (0 disables)",
+    )
     parser.add_argument(
         "--color-consistency-weight", type=float, default=defaults.loss.color_consistency_weight,
         help="Object feature consistency weight on intermediate views; 0 disables it",

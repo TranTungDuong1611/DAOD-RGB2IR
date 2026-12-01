@@ -173,6 +173,11 @@ def build_default_settings(project_root=None):
         "color_consistency_levels": defaults.loss.color_consistency_levels,
         "color_consistency_level_weights": defaults.loss.color_consistency_level_weights,
         "bridge_ir_real_rgb_weights": defaults.gan_bridge.ir_real_rgb_teacher_weights,
+        "center_sampling_radius": defaults.model.center_sampling_radius,
+        "sup_box_loss_type": defaults.loss.sup_box_loss_type,
+        "kd_class_balance_share": defaults.distill.class_balance_min_share,
+        "kd_class_min_hm_scales": defaults.distill.class_min_hm_scales,
+        "rgb_rfs_threshold": defaults.data.rgb_rfs_threshold,
         "blur_prob": defaults.aug.blur_prob,
         "brightness_prob": defaults.aug.brightness_prob,
         "contrast_prob": defaults.aug.contrast_prob,
@@ -288,11 +293,12 @@ def build_notebook(project_root, output_path=None):
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/dual-teacher-ir-real-kd`.
-        - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source, ~2,065 unlabeled real IR target).
+        Branch: `feat/dual-teacher-small-object-kd`.
+        - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
           Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
+        - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
         - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **P3-P5 Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**

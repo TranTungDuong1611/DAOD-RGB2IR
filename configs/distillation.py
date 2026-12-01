@@ -56,10 +56,29 @@ class DistillConfig:
     # Uncertainty Weighting: weight = exp(-(1-HM) / un_regular_alpha)
     un_regular_alpha: float = 1.0
     kd_gamma: float = 2.0
+    # Class-balanced KD selection: reserve up to min_share of top-K per class
+    # (only from rows clearing min_hm * scale[c]) to protect rare/small classes.
+    class_balance_min_share: float = 0.15
+    class_min_hm_scales: Tuple[float, ...] = (0.9, 1.0, 0.75)
 
     def __post_init__(self):
         if self.hm_alpha < 0 or self.hm_beta < 0 or self.un_regular_alpha <= 0:
             raise ValueError("invalid HM/uncertainty settings")
+        scales = tuple(self.class_min_hm_scales)
+        if not scales or any(
+            isinstance(s, bool) or not math.isfinite(s) or s <= 0.0 for s in scales
+        ):
+            raise ValueError("class_min_hm_scales must be non-empty positive finite values")
+        self.class_min_hm_scales = tuple(float(s) for s in scales)
+        if (
+            isinstance(self.class_balance_min_share, bool)
+            or not math.isfinite(self.class_balance_min_share)
+            or not 0.0 <= self.class_balance_min_share <= 1.0 / len(self.class_min_hm_scales) + 1e-12
+        ):
+            raise ValueError(
+                f"class_balance_min_share must be finite and in [0, 1/{len(self.class_min_hm_scales)}]"
+            )
+        self.class_balance_min_share = float(self.class_balance_min_share)
 
 
 @dataclass

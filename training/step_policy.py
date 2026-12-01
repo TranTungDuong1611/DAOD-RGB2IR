@@ -90,6 +90,8 @@ def distillation_settings(config: TrainingConfig, teacher_name: str, phase: Phas
         hm_alpha=config.distill.hm_alpha,
         hm_beta=config.distill.hm_beta,
         uncertainty_alpha=config.distill.un_regular_alpha,
+        class_balance_min_share=config.distill.class_balance_min_share,
+        class_min_hm_scales=config.distill.class_min_hm_scales,
     )
 
 

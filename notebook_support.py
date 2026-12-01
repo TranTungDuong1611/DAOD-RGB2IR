@@ -61,6 +61,11 @@ def make_training_args(settings):
         "min_lr_ratio": "--min-lr-ratio",
         "min_sizes": "--min-sizes",
         "max_size": "--max_size",
+        "center_sampling_radius": "--center_sampling_radius",
+        "sup_box_loss_type": "--sup-box-loss-type",
+        "kd_class_balance_share": "--kd-class-balance-share",
+        "kd_class_min_hm_scales": "--kd-class-min-hm-scales",
+        "rgb_rfs_threshold": "--rgb-rfs-threshold",
         "phase1_end": "--phase1-end",
         "phase2_end": "--phase2-end",
         "phase3_end": "--phase3-end",
@@ -260,7 +265,10 @@ def preflight(args, manifest=None):
         f"gan={config.loss.gan_feature_consistency_weight:g}, "
         f"stage5_scale={config.loss.feature_consistency_stage5_scale:g}) "
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
-        f"outputs={output}"
+        f"small_obj=(center_r={config.model.center_sampling_radius:g}, "
+        f"box={config.loss.sup_box_loss_type}, "
+        f"kd_cb={config.distill.class_balance_min_share:g}, "
+        f"rfs_t={config.data.rgb_rfs_threshold:g}) outputs={output}"
     )
     rgb_t, ir_t = config.distill.rgb_teacher, config.distill.ir_teacher
     print(

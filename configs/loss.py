@@ -17,6 +17,7 @@ class LossConfig:
     sup_weight_cls: float = 1.0
     sup_weight_box: float = 1.0
     sup_weight_quality: float = 1.0
+    sup_box_loss_type: str = "giou"
     # Distillation component weights (D3T scales KD cls logits by 4.0).
     weight_logits: float = 4.0
     weight_deltas: float = 1.0
@@ -58,6 +59,8 @@ class LossConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
+        if self.sup_box_loss_type not in {"iou", "giou"}:
+            raise ValueError("sup_box_loss_type must be 'iou' or 'giou'")
         levels = self.color_consistency_levels
         weights = self.color_consistency_level_weights
         if not levels or len(set(levels)) != len(levels) or any(level not in {"p3", "p4", "p5"} for level in levels):

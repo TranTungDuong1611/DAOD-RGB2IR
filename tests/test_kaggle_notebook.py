@@ -120,6 +120,11 @@ class KaggleNotebookTests(unittest.TestCase):
             SETTINGS["bridge_ir_real_rgb_weights"],
             defaults.gan_bridge.ir_real_rgb_teacher_weights,
         )
+        self.assertEqual(SETTINGS["center_sampling_radius"], defaults.model.center_sampling_radius)
+        self.assertEqual(SETTINGS["sup_box_loss_type"], defaults.loss.sup_box_loss_type)
+        self.assertEqual(SETTINGS["kd_class_balance_share"], defaults.distill.class_balance_min_share)
+        self.assertEqual(SETTINGS["kd_class_min_hm_scales"], defaults.distill.class_min_hm_scales)
+        self.assertEqual(SETTINGS["rgb_rfs_threshold"], defaults.data.rgb_rfs_threshold)
         self.assertEqual(SETTINGS["blur_prob"], defaults.aug.blur_prob)
         self.assertEqual(SETTINGS["brightness_prob"], defaults.aug.brightness_prob)
         self.assertEqual(SETTINGS["contrast_prob"], defaults.aug.contrast_prob)
@@ -196,6 +201,11 @@ assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
 assert cfg.loss.color_consistency_weight == 3.0
 assert cfg.loss.gan_feature_consistency_weight == 1.5
 assert cfg.loss.feature_consistency_stage5_scale == 0.5
+assert cfg.model.center_sampling_radius == 1.5
+assert cfg.loss.sup_box_loss_type == "giou"
+assert cfg.distill.class_balance_min_share == 0.15
+assert cfg.distill.class_min_hm_scales == (0.9, 1.0, 0.75)
+assert cfg.data.rgb_rfs_threshold == 0.25
 assert cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
 assert cfg.aug.blur_prob == 0.25
 assert cfg.aug.brightness_prob == 0.5
@@ -321,6 +331,11 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "feature_consistency_stage5_scale": 0.75,
             "color_consistency_levels": ("p3", "p4"),
             "color_consistency_level_weights": (2.0, 1.0),
+            "center_sampling_radius": 2.0,
+            "sup_box_loss_type": "iou",
+            "kd_class_balance_share": 0.1,
+            "kd_class_min_hm_scales": (0.95, 1.0, 0.8),
+            "rgb_rfs_threshold": 0.15,
             "blur_prob": 0.15,
             "brightness_prob": 0.4,
             "contrast_prob": 0.45,
@@ -350,6 +365,11 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.feature_consistency_stage5_scale, 0.75)
         self.assertEqual(cfg.loss.color_consistency_levels, ("p3", "p4"))
         self.assertEqual(cfg.loss.color_consistency_level_weights, (2.0, 1.0))
+        self.assertEqual(cfg.model.center_sampling_radius, 2.0)
+        self.assertEqual(cfg.loss.sup_box_loss_type, "iou")
+        self.assertEqual(cfg.distill.class_balance_min_share, 0.1)
+        self.assertEqual(cfg.distill.class_min_hm_scales, (0.95, 1.0, 0.8))
+        self.assertEqual(cfg.data.rgb_rfs_threshold, 0.15)
         self.assertEqual(cfg.aug.blur_prob, 0.15)
         self.assertEqual(cfg.aug.brightness_prob, 0.4)
         self.assertEqual(cfg.aug.contrast_prob, 0.45)

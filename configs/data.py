@@ -9,6 +9,14 @@ class DataConfig:
     root: str = "/home/intern/D3T/data/align"
     rgb_min_area: float = 16.0
     ir_val_min_area: float = 0.0
+    # LVIS Repeat Factor Sampling threshold for labeled RGB source loader (0 disables).
+    rgb_rfs_threshold: float = 0.25
+
+    def __post_init__(self):
+        for name in ("rgb_min_area", "ir_val_min_area", "rgb_rfs_threshold"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative")
 
 
 @dataclass
