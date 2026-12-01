@@ -4,6 +4,7 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 
 import torch
 from torch import nn
@@ -99,6 +100,68 @@ class GANTranslationTests(unittest.TestCase):
                 load_gan_translator(str(first), "cpu", generator_factory=factory)
             with self.assertRaises(FileNotFoundError):
                 load_gan_translator(str(Path(directory) / "missing.pth"), "cpu")
+
+    def test_load_flsesim_resume_checkpoint_and_module_prefix(self):
+        from models.cyclegan_generator import CycleGANGenerator
+        from training.gan_bridge import is_valid_gan_checkpoint_path, load_gan_translator
+
+        with tempfile.TemporaryDirectory() as directory:
+            resume_path = Path(directory) / "flsesim_resume_latest.pth"
+            source = CycleGANGenerator(ngf=4)
+            prefixed = {f"module.{name}": tensor for name, tensor in source.state_dict().items()}
+            payload = {
+                "epoch": 39,
+                "netG": prefixed,
+                "source_dir": Path(directory),
+            }
+            torch.save(payload, resume_path)
+            self.assertTrue(is_valid_gan_checkpoint_path(resume_path))
+            rng = torch.random.get_rng_state().clone()
+
+            loaded = load_gan_translator(
+                str(resume_path), "cpu", generator_factory=lambda: CycleGANGenerator(ngf=4)
+            )
+            self.assertTrue(torch.equal(rng, torch.random.get_rng_state()))
+            for name, value in source.state_dict().items():
+                self.assertTrue(torch.equal(value, loaded.generator.state_dict()[name]))
+
+    def test_load_kaggle_unpacked_checkpoint_directory_and_nested_file(self):
+        from models.cyclegan_generator import CycleGANGenerator
+        from training.gan_bridge import is_valid_gan_checkpoint_path, load_gan_translator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = CycleGANGenerator(ngf=4)
+            packed = root / "packed_resume.pth"
+            torch.save({"epoch": 39, "netG": source.state_dict()}, packed)
+
+            unpacked_dir = root / "flsesim_resume_latest.pth"
+            unpacked_dir.mkdir()
+            with zipfile.ZipFile(packed, "r") as archive:
+                archive.extractall(unpacked_dir)
+
+            self.assertTrue(is_valid_gan_checkpoint_path(unpacked_dir))
+            loaded = load_gan_translator(
+                str(unpacked_dir), "cpu", generator_factory=lambda: CycleGANGenerator(ngf=4)
+            )
+            for name, value in source.state_dict().items():
+                self.assertTrue(torch.equal(value, loaded.generator.state_dict()[name]))
+
+            nested_dir = root / "nested_weights"
+            nested_dir.mkdir()
+            (nested_dir / "best_net_G_A.pth").write_bytes(packed.read_bytes())
+            self.assertTrue(is_valid_gan_checkpoint_path(nested_dir))
+            nested_loaded = load_gan_translator(
+                str(nested_dir), "cpu", generator_factory=lambda: CycleGANGenerator(ngf=4)
+            )
+            for name, value in source.state_dict().items():
+                self.assertTrue(torch.equal(value, nested_loaded.generator.state_dict()[name]))
+
+            empty_dir = root / "empty"
+            empty_dir.mkdir()
+            self.assertFalse(is_valid_gan_checkpoint_path(empty_dir))
+            with self.assertRaises(FileNotFoundError):
+                load_gan_translator(str(empty_dir), "cpu", generator_factory=lambda: CycleGANGenerator(ngf=4))
 
 
 class BridgeDataFlowTests(unittest.TestCase):
