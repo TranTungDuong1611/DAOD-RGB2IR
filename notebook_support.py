@@ -41,6 +41,10 @@ def make_training_args(settings):
         "feature_consistency_stage5_scale": "--feature-consistency-stage5-scale",
         "color_consistency_levels": "--color-consistency-levels",
         "color_consistency_level_weights": "--color-consistency-level-weights",
+        "color_consistency_assignment": "--color-consistency-assignment",
+        "color_consistency_canonical_scale": "--color-consistency-canonical-scale",
+        "color_consistency_grid_size": "--color-consistency-grid-size",
+        "color_consistency_metric": "--color-consistency-metric",
         "blur_prob": "--blur-prob",
         "brightness_prob": "--brightness-prob",
         "contrast_prob": "--contrast-prob",
@@ -255,9 +259,13 @@ def preflight(args, manifest=None):
         f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
-        f"fc_weights=(inter={config.loss.color_consistency_weight:g}, "
+        f"fc=(inter={config.loss.color_consistency_weight:g}, "
         f"gan={config.loss.gan_feature_consistency_weight:g}, "
-        f"stage5_scale={config.loss.feature_consistency_stage5_scale:g}) outputs={output}"
+        f"stage5_scale={config.loss.feature_consistency_stage5_scale:g}, "
+        f"assign={config.loss.color_consistency_assignment}, "
+        f"s0={config.loss.color_consistency_canonical_scale:g}, "
+        f"grid={config.loss.color_consistency_grid_size}, "
+        f"metric={config.loss.color_consistency_metric}) outputs={output}"
     )
     rgb_t, ir_t = config.distill.rgb_teacher, config.distill.ir_teacher
     print(

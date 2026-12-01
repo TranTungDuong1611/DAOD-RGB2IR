@@ -116,6 +116,13 @@ class KaggleNotebookTests(unittest.TestCase):
         )
         self.assertEqual(SETTINGS["color_consistency_levels"], defaults.loss.color_consistency_levels)
         self.assertEqual(SETTINGS["color_consistency_level_weights"], defaults.loss.color_consistency_level_weights)
+        self.assertEqual(SETTINGS["color_consistency_assignment"], defaults.loss.color_consistency_assignment)
+        self.assertEqual(
+            SETTINGS["color_consistency_canonical_scale"],
+            defaults.loss.color_consistency_canonical_scale,
+        )
+        self.assertEqual(SETTINGS["color_consistency_grid_size"], defaults.loss.color_consistency_grid_size)
+        self.assertEqual(SETTINGS["color_consistency_metric"], defaults.loss.color_consistency_metric)
         self.assertEqual(SETTINGS["blur_prob"], defaults.aug.blur_prob)
         self.assertEqual(SETTINGS["brightness_prob"], defaults.aug.brightness_prob)
         self.assertEqual(SETTINGS["contrast_prob"], defaults.aug.contrast_prob)
@@ -188,9 +195,13 @@ assert cfg.gan_bridge.saga_student_alphas == (1.0, 0.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teacher_alphas == (1.0, 1.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
-assert cfg.loss.color_consistency_weight == 3.0
-assert cfg.loss.gan_feature_consistency_weight == 1.5
+assert cfg.loss.color_consistency_weight == 0.5
+assert cfg.loss.gan_feature_consistency_weight == 0.25
 assert cfg.loss.feature_consistency_stage5_scale == 0.5
+assert cfg.loss.color_consistency_assignment == "fpn_canonical"
+assert cfg.loss.color_consistency_canonical_scale == 112.0
+assert cfg.loss.color_consistency_grid_size == 3
+assert cfg.loss.color_consistency_metric == "cosine"
 assert cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
 assert cfg.aug.blur_prob == 0.25
 assert cfg.aug.brightness_prob == 0.5
@@ -316,6 +327,10 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "feature_consistency_stage5_scale": 0.75,
             "color_consistency_levels": ("p3", "p4"),
             "color_consistency_level_weights": (2.0, 1.0),
+            "color_consistency_assignment": "all",
+            "color_consistency_canonical_scale": 128.0,
+            "color_consistency_grid_size": 1,
+            "color_consistency_metric": "l1",
             "blur_prob": 0.15,
             "brightness_prob": 0.4,
             "contrast_prob": 0.45,
@@ -344,6 +359,10 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.feature_consistency_stage5_scale, 0.75)
         self.assertEqual(cfg.loss.color_consistency_levels, ("p3", "p4"))
         self.assertEqual(cfg.loss.color_consistency_level_weights, (2.0, 1.0))
+        self.assertEqual(cfg.loss.color_consistency_assignment, "all")
+        self.assertEqual(cfg.loss.color_consistency_canonical_scale, 128.0)
+        self.assertEqual(cfg.loss.color_consistency_grid_size, 1)
+        self.assertEqual(cfg.loss.color_consistency_metric, "l1")
         self.assertEqual(cfg.aug.blur_prob, 0.15)
         self.assertEqual(cfg.aug.brightness_prob, 0.4)
         self.assertEqual(cfg.aug.contrast_prob, 0.45)
