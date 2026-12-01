@@ -66,6 +66,7 @@ class KaggleNotebookTests(unittest.TestCase):
             "configs.saga",
             "configs.gan_bridge",
             "configs.distillation",
+            "configs.loss",
             "training.gan_bridge",
             "training.step_policy",
             "training.loss_flow",

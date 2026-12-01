@@ -24,6 +24,8 @@ from configs.distillation import (
     TeacherSchedule,
     DistillConfig,
     EMAConfig,
+)
+from configs.loss import (
     LossConfig,
 )
 from configs.curriculum import (

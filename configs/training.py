@@ -6,7 +6,8 @@ from typing import Optional, Tuple
 
 from .curriculum import CurriculumConfig, MidRoutingConfig
 from .data import AugConfig, DataConfig, DataLoaderConfig
-from .distillation import DistillConfig, EMAConfig, LossConfig
+from .distillation import DistillConfig, EMAConfig
+from .loss import LossConfig
 from .gan_bridge import BridgeScheduleConfig, GANBridgeConfig
 from .model import FCOSModelConfig
 from .randommono_clahe_bezier import RandomMonoCLAHEBezierConfig

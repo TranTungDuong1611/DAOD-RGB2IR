@@ -29,7 +29,9 @@ class ConfigImportTests(unittest.TestCase):
                         raise ImportError('configuration imported detector package: ' + fullname)
 
             sys.meta_path.insert(0, BlockDetectorPackages())
-            from config import GANBridgeConfig, Phase, TrainingConfig
+            from config import GANBridgeConfig, LossConfig, Phase, TrainingConfig
+            from configs.loss import LossConfig as DirectLossConfig
+            assert LossConfig is DirectLossConfig
             config = TrainingConfig(
                 workflow='gan_bridge', total_iters=100,
                 gan_bridge=GANBridgeConfig(checkpoint='G_A.pth'),

@@ -1,0 +1,86 @@
+"""Supervised, distillation, feature-consistency and phase loss weights."""
+
+from dataclasses import dataclass
+import math
+from typing import Tuple
+
+from .types import Phase
+
+
+@dataclass
+class LossConfig:
+    """
+    Phase-based loss weights to control the balance between
+    Supervised (Ground Truth) and Unsupervised (Knowledge Distillation) learning.
+    """
+    # Supervised GT component weights (D3T/FCOS standard 1:1:1 balance).
+    sup_weight_cls: float = 1.0
+    sup_weight_box: float = 1.0
+    sup_weight_quality: float = 1.0
+    # Distillation component weights (D3T scales KD cls logits by 4.0).
+    weight_logits: float = 4.0
+    weight_deltas: float = 1.0
+    weight_quality: float = 1.0
+    weight_uhl: float = 1.0
+    color_consistency_weight: float = 3.0
+    gan_feature_consistency_weight: float = 1.5
+    feature_consistency_stage5: bool = False
+    color_consistency_levels: Tuple[str, ...] = ("p3", "p4", "p5")
+    color_consistency_level_weights: Tuple[float, ...] = (1.0, 1.0, 1.0)
+
+    # Phase 1: Pure Supervised Warmup (RGB + GT)
+    p1_sup_weight: float = 1.0
+    p1_distill_weight: float = 0.0
+
+    # Phase 2: Transition (RGB/IR flows with GT + Distill)
+    p2_sup_weight: float = 1.0
+    p2_distill_weight: float = 0.7
+
+    # Phase 3: Adaptation (Shift weight towards Distill)
+    p3_sup_weight: float = 0.5
+    p3_distill_weight: float = 1.0
+
+    # Phase 4: GT applies only to RGB steps; unlabeled IR still uses KD only.
+    p4_sup_weight: float = 1.0
+    p4_distill_weight: float = 1.0
+
+    def __post_init__(self):
+        self.color_consistency_levels = tuple(self.color_consistency_levels)
+        self.color_consistency_level_weights = tuple(self.color_consistency_level_weights)
+        for name in (
+            "sup_weight_cls",
+            "sup_weight_box",
+            "sup_weight_quality",
+            "color_consistency_weight",
+            "gan_feature_consistency_weight",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and non-negative")
+        if not isinstance(self.feature_consistency_stage5, bool):
+            raise ValueError("feature_consistency_stage5 must be a boolean")
+        levels = self.color_consistency_levels
+        weights = self.color_consistency_level_weights
+        if not levels or len(set(levels)) != len(levels) or any(level not in {"p3", "p4", "p5"} for level in levels):
+            raise ValueError("color_consistency_levels must be unique P3-P5 names")
+        if (
+            len(weights) != len(levels)
+            or any(isinstance(w, bool) or not math.isfinite(w) or w < 0 for w in weights)
+            or not any(w > 0 for w in weights)
+        ):
+            raise ValueError("color consistency level weights must match levels and have a finite positive sum")
+        if not math.isfinite(sum(weights)):
+            raise ValueError("color consistency level weight sum must be finite")
+
+    def get_phase_weights(self, phase: Phase) -> Tuple[float, float]:
+        """Helper to retrieve (supervised_weight, distillation_weight) for a given phase."""
+        mapping = {
+            Phase.PHASE1_RGB_WARMUP: (self.p1_sup_weight, self.p1_distill_weight),
+            Phase.PHASE2_TRANSITION: (self.p2_sup_weight, self.p2_distill_weight),
+            Phase.PHASE3_ADAPTATION: (self.p3_sup_weight, self.p3_distill_weight),
+            Phase.PHASE4_IR_FOCUS:   (self.p4_sup_weight, self.p4_distill_weight),
+        }
+        return mapping[phase]
+
+
+__all__ = ['LossConfig']
