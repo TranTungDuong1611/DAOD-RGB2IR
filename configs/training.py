@@ -17,7 +17,7 @@ from .types import Phase
 
 @dataclass
 class OptimizerConfig:
-    """SGD and iteration-based LR schedule derived from the D3T solver."""
+    """SGD and iteration-based warmup + flat-then-cosine LR schedule."""
 
     base_lr: Optional[float] = None
     reference_lr: float = 0.016
@@ -27,14 +27,13 @@ class OptimizerConfig:
     warmup_iters: Optional[int] = None
     warmup_max_iters: int = 1000
     warmup_factor: float = 1.0 / 1000.0
-    milestones: Tuple[int, ...] = (70000,)
-    gamma: float = 0.1
+    cosine_decay_start_fraction: float = 0.6
+    min_lr_ratio: float = 0.25
 
     def __post_init__(self):
-        self.milestones = tuple(self.milestones)
-        positive_values = (self.reference_lr, self.momentum, self.gamma)
+        positive_values = (self.reference_lr, self.momentum)
         if any(not math.isfinite(value) or value <= 0 for value in positive_values):
-            raise ValueError("reference_lr, momentum, and gamma must be positive")
+            raise ValueError("reference_lr and momentum must be positive")
         if self.base_lr is not None and (
             not math.isfinite(self.base_lr) or self.base_lr <= 0
         ):
@@ -47,10 +46,18 @@ class OptimizerConfig:
             raise ValueError("warmup_iters must be None or non-negative")
         if not math.isfinite(self.warmup_factor) or not 0 < self.warmup_factor <= 1:
             raise ValueError("warmup_factor must be in (0, 1]")
-        if any(step < 0 for step in self.milestones):
-            raise ValueError("LR milestones must be non-negative")
-        if self.milestones != tuple(sorted(self.milestones)):
-            raise ValueError("LR milestones must be increasing")
+        if (
+            isinstance(self.cosine_decay_start_fraction, bool)
+            or not math.isfinite(self.cosine_decay_start_fraction)
+            or not 0.0 <= self.cosine_decay_start_fraction <= 1.0
+        ):
+            raise ValueError("cosine_decay_start_fraction must be in [0, 1]")
+        if (
+            isinstance(self.min_lr_ratio, bool)
+            or not math.isfinite(self.min_lr_ratio)
+            or not 0.0 < self.min_lr_ratio <= 1.0
+        ):
+            raise ValueError("min_lr_ratio must be in (0, 1]")
 
 
 @dataclass

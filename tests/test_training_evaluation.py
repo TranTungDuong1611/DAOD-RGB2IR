@@ -216,6 +216,56 @@ class TrainingEvaluationTests(unittest.TestCase):
                 self.assertNotIn("is_best_rgb", result)
                 self.assertFalse((root / "resumed" / "best_model.pth").exists())
 
+    def test_ir_teacher_eval_and_separate_best_checkpoint_lifecycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = build_evaluation_trainer(root)
+            # Stage 1 (ema_initialized=False): ir_teacher is NOT evaluated or saved.
+            self.assertFalse(trainer.ema_initialized)
+            r1 = trainer.evaluate(current_phase=Phase.PHASE1_RGB_WARMUP)
+            self.assertNotIn("ir_teacher_mAP@0.5", r1)
+            self.assertEqual(trainer.best_ir_teacher_map, -1.0)
+            self.assertFalse((root / "best_ir_teacher.pth").exists())
+
+            # Stage 2 (ema_initialized=True): evaluate both student and ir_teacher independently.
+            trainer.ema_initialized = True
+            with torch.no_grad():
+                trainer.student.adapter.weight.fill_(0.0)     # student mAP = 0.0 (worse than 1.0)
+                trainer.ir_teacher.adapter.weight.fill_(1.0)  # ir_teacher mAP = 0.5 (new best!)
+            trainer.global_step = 5
+            r2 = trainer.evaluate(current_phase=Phase.PHASE2_TRANSITION)
+            self.assertEqual(r2["mAP@0.5"], 0.0)
+            self.assertEqual(r2["ir_teacher_mAP@0.5"], 0.5)
+            self.assertNotIn("is_best_ir", r2)
+            self.assertTrue(r2["is_best_ir_teacher"])
+            self.assertEqual(trainer.best_map, 1.0)
+            self.assertEqual(trainer.best_ir_teacher_map, 0.5)
+            self.assertTrue((root / "best_ir_teacher.pth").is_file())
+            teacher_payload = torch.load(root / "best_ir_teacher.pth", weights_only=False)
+            self.assertEqual(teacher_payload["global_step"], 5)
+            self.assertEqual(teacher_payload["best_ir_teacher_map"], 0.5)
+            # best_model.pth was NOT overwritten when only ir_teacher improved.
+            student_payload = torch.load(root / "best_model.pth", weights_only=False)
+            self.assertEqual(student_payload["global_step"], 0)
+
+            # Equal or lower ir_teacher mAP does not overwrite best_ir_teacher.pth.
+            trainer.global_step = 6
+            r3 = trainer.evaluate(current_phase=Phase.PHASE2_TRANSITION)
+            self.assertNotIn("is_best_ir_teacher", r3)
+            self.assertEqual(
+                torch.load(root / "best_ir_teacher.pth", weights_only=False)["global_step"], 5
+            )
+
+            # Resume preserves best_ir_teacher_map so worse scores do not overwrite it.
+            resumed = build_evaluation_trainer(root / "resumed")
+            resumed.load_checkpoint(str(root / "best_ir_teacher.pth"))
+            self.assertEqual(resumed.best_ir_teacher_map, 0.5)
+            with torch.no_grad():
+                resumed.ir_teacher.adapter.weight.fill_(1.0)
+            r4 = resumed.evaluate(current_phase=Phase.PHASE2_TRANSITION)
+            self.assertNotIn("is_best_ir_teacher", r4)
+            self.assertFalse((root / "resumed" / "best_ir_teacher.pth").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

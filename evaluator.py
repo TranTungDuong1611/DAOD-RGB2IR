@@ -396,20 +396,35 @@ class TrainingEvaluator:
         if self.pseudo_label_evaluator is not None and audit_state is not None:
             self.pseudo_label_evaluator.load_state_dict(audit_state)
 
-    def step(self, model, global_step, current_phase):
+    def step(self, model, global_step, current_phase, *, ir_teacher=None):
         phase_changed = self._last_phase is not None and current_phase != self._last_phase
         periodic = global_step > 0 and global_step % self.eval_every_n == 0
         if phase_changed or periodic:
-            return self.evaluate(model, global_step, current_phase)
+            return self.evaluate(
+                model, global_step, current_phase, ir_teacher=ir_teacher,
+            )
         self._last_phase = current_phase
         return None
 
-    def evaluate(self, model, global_step, current_phase, trigger_reason="manual"):
+    def evaluate(
+        self,
+        model,
+        global_step,
+        current_phase,
+        trigger_reason="manual",
+        *,
+        ir_teacher=None,
+    ):
         if self.evaluator is None:
             return None
         results = {"global_step": global_step, "phase": current_phase.name, "trigger": trigger_reason}
         if self.ir_val_loader is not None:
             results.update(self._run_eval_on_loader(model, self.ir_val_loader, "IR"))
+            if ir_teacher is not None:
+                teacher_results = self._run_eval_on_loader(
+                    ir_teacher, self.ir_val_loader, "IR Teacher"
+                )
+                results.update({f"ir_teacher_{key}": value for key, value in teacher_results.items()})
         if self.rgb_val_loader is not None and current_phase.name in {
             "PHASE1_RGB_WARMUP", "PHASE2_TRANSITION"
         }:
@@ -477,9 +492,18 @@ class TrainingEvaluator:
 
     def print_history(self) -> None:
         for result in self.history:
-            logger.info(
-                "step=%s phase=%s mAP@0.5=%.4f",
-                result.get("global_step"),
-                result.get("phase"),
-                result.get("mAP@0.5", 0.0),
-            )
+            if "ir_teacher_mAP@0.5" in result:
+                logger.info(
+                    "step=%s phase=%s mAP@0.5=%.4f ir_teacher_mAP@0.5=%.4f",
+                    result.get("global_step"),
+                    result.get("phase"),
+                    result.get("mAP@0.5", 0.0),
+                    result["ir_teacher_mAP@0.5"],
+                )
+            else:
+                logger.info(
+                    "step=%s phase=%s mAP@0.5=%.4f",
+                    result.get("global_step"),
+                    result.get("phase"),
+                    result.get("mAP@0.5", 0.0),
+                )

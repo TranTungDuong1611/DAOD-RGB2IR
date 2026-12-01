@@ -49,8 +49,8 @@ def make_training_args(settings):
         "bridge_saga_teachers": "--bridge-saga-teachers",
         "resume": "--resume",
         "lr": "--lr",
-        "lr_steps": "--lr-steps",
-        "lr_gamma": "--lr-gamma",
+        "lr_decay_start_fraction": "--lr-decay-start-fraction",
+        "min_lr_ratio": "--min-lr-ratio",
         "min_sizes": "--min-sizes",
         "max_size": "--max_size",
         "phase1_end": "--phase1-end",
@@ -248,7 +248,8 @@ def preflight(args, manifest=None):
     print(
         f"Training: workflow={config.workflow} total_iters={config.total_iters} "
         f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
-        f"lr_steps={config.optimizer.milestones} intermediate={config.intermediate_domain} "
+        f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
+        f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
         f"fc_weights=(inter={config.loss.color_consistency_weight:g}, "
         f"gan={config.loss.gan_feature_consistency_weight:g}, "
         f"stage5={config.loss.feature_consistency_stage5}) outputs={output}"

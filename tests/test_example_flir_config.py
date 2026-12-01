@@ -225,8 +225,8 @@ class EntrypointConfigTests(unittest.TestCase):
             "--lr", "0.002",
             "--warmup-iters", "5",
             "--warmup-factor", "0.1",
-            "--lr-steps", "8", "12",
-            "--lr-gamma", "0.2",
+            "--lr-decay-start-fraction", "0.7",
+            "--min-lr-ratio", "0.2",
             "--min-sizes", "96", "112",
             "--max_size", "128",
             "--center_sampling_radius", "2.0",
@@ -248,8 +248,8 @@ class EntrypointConfigTests(unittest.TestCase):
         self.assertEqual(config.optimizer.base_lr, 0.002)
         self.assertEqual(config.optimizer.warmup_iters, 5)
         self.assertEqual(config.optimizer.warmup_factor, 0.1)
-        self.assertEqual(config.optimizer.milestones, (8, 12))
-        self.assertEqual(config.optimizer.gamma, 0.2)
+        self.assertEqual(config.optimizer.cosine_decay_start_fraction, 0.7)
+        self.assertEqual(config.optimizer.min_lr_ratio, 0.2)
         self.assertEqual(config.eval_period, 7)
         self.assertEqual(config.model.min_sizes, (96, 112))
         self.assertEqual(config.model.max_size, 128)

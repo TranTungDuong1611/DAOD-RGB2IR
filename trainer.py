@@ -51,6 +51,7 @@ class CurriculumDomainAdaptationTrainer:
         # a first measured mAP of zero. Best metrics belong only to this trainer.
         self.best_map = -1.0
         self.best_rgb_map = -1.0
+        self.best_ir_teacher_map = -1.0
         self.loss_history = defaultdict(list)
         self.initialized_teachers: set[str] = set()
         self.ema_updates: Dict[str, int] = {"rgb": 0, "ir": 0}
@@ -241,16 +242,23 @@ class CurriculumDomainAdaptationTrainer:
         return logs
 
     def evaluate(self, *, current_phase=None, trigger_reason: str = "manual") -> Optional[Dict[str, Any]]:
-        """Complete evaluation, update best metrics, then persist an IR improvement."""
+        """Complete evaluation, update best metrics, then persist IR improvements."""
         if self.evaluator is None:
             return None
         if current_phase is None:
             current_phase = self.config.get_phase(self.global_step)
+        ir_teacher = self.ir_teacher if self.ema_initialized else None
         if trigger_reason == "scheduled":
-            results = self.evaluator.step(self.student, self.global_step, current_phase)
+            results = self.evaluator.step(
+                self.student, self.global_step, current_phase, ir_teacher=ir_teacher,
+            )
         else:
             results = self.evaluator.evaluate(
-                self.student, self.global_step, current_phase, trigger_reason=trigger_reason,
+                self.student,
+                self.global_step,
+                current_phase,
+                trigger_reason=trigger_reason,
+                ir_teacher=ir_teacher,
             )
         if results is None:
             return None
@@ -264,9 +272,19 @@ class CurriculumDomainAdaptationTrainer:
         if rgb_map is not None and rgb_map > self.best_rgb_map:
             self.best_rgb_map = rgb_map
             results["is_best_rgb"] = True
+        ir_teacher_map = results.get("ir_teacher_mAP@0.5")
+        is_best_ir_teacher = (
+            ir_teacher_map is not None and ir_teacher_map > self.best_ir_teacher_map
+        )
+        if is_best_ir_teacher:
+            self.best_ir_teacher_map = ir_teacher_map
+            results["is_best_ir_teacher"] = True
         if is_best_ir:
             self.save_checkpoint("best_model.pth")
             logger.info("New best IR mAP@0.5 saved: %.4f", self.best_map)
+        if is_best_ir_teacher:
+            self.save_checkpoint("best_ir_teacher.pth")
+            logger.info("New best IR Teacher mAP@0.5 saved: %.4f", self.best_ir_teacher_map)
         return results
 
     def train(self) -> None:

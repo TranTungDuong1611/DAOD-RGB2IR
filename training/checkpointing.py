@@ -29,6 +29,7 @@ def save_checkpoint(trainer, filename: str) -> None:
         "global_step": trainer.global_step,
         "best_map": trainer.best_map,
         "best_rgb_map": trainer.best_rgb_map,
+        "best_ir_teacher_map": trainer.best_ir_teacher_map,
         "ema_initialized": trainer.ema_initialized,
         "initialized_teachers": sorted(trainer.initialized_teachers),
         "ema_updates": dict(trainer.ema_updates),
@@ -65,6 +66,7 @@ def load_checkpoint(trainer, path: str) -> None:
                            float(evaluator_state.pop("best_ir_map", -1.0)))
     trainer.best_rgb_map = max(float(checkpoint.get("best_rgb_map", -1.0)),
                                float(evaluator_state.pop("best_rgb_map", -1.0)))
+    trainer.best_ir_teacher_map = float(checkpoint.get("best_ir_teacher_map", -1.0))
     if trainer.evaluator is not None:
         trainer.evaluator.load_state_dict(evaluator_state)
     trainer.global_step = int(checkpoint.get("global_step", 0))

@@ -11,11 +11,11 @@ from config import (
     TrainLoaderConfig,
     TrainingConfig,
 )
-from optimization import build_lr_scheduler, build_optimizer
+from optimization import WarmupCosineLR, build_lr_scheduler, build_optimizer
 
 
 class OptimizationTests(unittest.TestCase):
-    def _config(self, **optimizer_kwargs):
+    def _config(self, total_iters=40, **optimizer_kwargs):
         return TrainingConfig(
             model=FCOSModelConfig(weights=None, pretrained_backbone=False),
             optimizer=OptimizerConfig(**optimizer_kwargs),
@@ -23,7 +23,7 @@ class OptimizationTests(unittest.TestCase):
                 phase1_end=10, phase2_end=20, phase3_end=30
             ),
             loader=DataLoaderConfig(train=TrainLoaderConfig(batch_size=4)),
-            total_iters=40,
+            total_iters=total_iters,
             device="cpu",
         )
 
@@ -32,6 +32,8 @@ class OptimizationTests(unittest.TestCase):
 
         self.assertEqual(config.optimizer.base_lr, 0.004)
         self.assertEqual(config.optimizer.warmup_iters, 10)
+        self.assertEqual(config.optimizer.cosine_decay_start_fraction, 0.6)
+        self.assertEqual(config.optimizer.min_lr_ratio, 0.25)
 
     def test_optimizer_contains_every_trainable_parameter_once(self):
         model = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 1))
@@ -46,49 +48,81 @@ class OptimizationTests(unittest.TestCase):
         self.assertEqual({id(p) for p in optimized}, {id(p) for p in expected})
         self.assertEqual(optimizer.defaults["lr"], 0.002)
 
-    def test_linear_warmup_and_milestone_are_iteration_based(self):
+    def test_linear_warmup_flat_plateau_and_cosine_decay(self):
         parameter = nn.Parameter(torch.tensor(1.0))
+        # total_iters=10, warmup=2, decay_start=6 (60%), min_lr_ratio=0.25.
         config = self._config(
+            total_iters=10,
             base_lr=1.0,
             warmup_iters=2,
             warmup_factor=0.1,
-            milestones=(3,),
-            gamma=0.1,
+            cosine_decay_start_fraction=0.6,
+            min_lr_ratio=0.25,
         )
         optimizer = build_optimizer(nn.ParameterList([parameter]), config)
         scheduler = build_lr_scheduler(optimizer, config)
+        self.assertIsInstance(scheduler, WarmupCosineLR)
 
         observed = [optimizer.param_groups[0]["lr"]]
-        for _ in range(3):
+        for _ in range(11):
             optimizer.step()
             scheduler.step()
             observed.append(optimizer.param_groups[0]["lr"])
 
-        self.assertEqual(observed, [0.1, 0.55, 1.0, 0.1])
+        # Step 0..2: linear warmup 0.1 -> 0.55 -> 1.0
+        self.assertAlmostEqual(observed[0], 0.1, places=6)
+        self.assertAlmostEqual(observed[1], 0.55, places=6)
+        self.assertAlmostEqual(observed[2], 1.0, places=6)
+        # Step 2..6: flat plateau at 1.0
+        for step in range(2, 7):
+            self.assertAlmostEqual(observed[step], 1.0, places=6)
+        # Step 8 (midpoint of [6, 10]): cos(pi/2)=0 -> 0.25 + 0.5 * 0.75 = 0.625
+        self.assertAlmostEqual(observed[8], 0.625, places=6)
+        # Step 10 (end) and 11 (clamped): min_lr_ratio = 0.25
+        self.assertAlmostEqual(observed[10], 0.25, places=6)
+        self.assertAlmostEqual(observed[11], 0.25, places=6)
+        # Strictly decreasing across cosine decay span [6..10]
+        self.assertGreater(observed[6], observed[7])
+        self.assertGreater(observed[7], observed[8])
+        self.assertGreater(observed[8], observed[9])
+        self.assertGreater(observed[9], observed[10])
+
+    def test_optimizer_config_rejects_invalid_cosine_settings(self):
+        for kwargs in (
+            {"cosine_decay_start_fraction": -0.1},
+            {"cosine_decay_start_fraction": 1.1},
+            {"min_lr_ratio": 0.0},
+            {"min_lr_ratio": 1.2},
+            {"min_lr_ratio": float("nan")},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                OptimizerConfig(**kwargs)
 
     def test_scheduler_state_roundtrip_restores_iteration(self):
         config = self._config(
+            total_iters=20,
             base_lr=1.0,
             warmup_iters=4,
             warmup_factor=0.1,
-            milestones=(3,),
-            gamma=0.1,
+            cosine_decay_start_fraction=0.6,
+            min_lr_ratio=0.25,
         )
         first_parameter = nn.Parameter(torch.tensor(1.0))
         first_optimizer = build_optimizer(
             nn.ParameterList([first_parameter]), config
         )
         first_scheduler = build_lr_scheduler(first_optimizer, config)
-        for _ in range(2):
+        for _ in range(15):
             first_optimizer.step()
             first_scheduler.step()
 
         different_config = self._config(
+            total_iters=100,
             base_lr=1.0,
             warmup_iters=1,
             warmup_factor=1.0,
-            milestones=(100,),
-            gamma=0.9,
+            cosine_decay_start_fraction=0.9,
+            min_lr_ratio=0.5,
         )
         second_parameter = nn.Parameter(torch.tensor(1.0))
         second_optimizer = build_optimizer(
@@ -99,17 +133,19 @@ class OptimizationTests(unittest.TestCase):
         second_scheduler.load_state_dict(first_scheduler.state_dict())
 
         self.assertEqual(second_scheduler.last_epoch, first_scheduler.last_epoch)
-        self.assertEqual(
+        self.assertAlmostEqual(
             second_optimizer.param_groups[0]["lr"],
             first_optimizer.param_groups[0]["lr"],
+            places=6,
         )
         first_optimizer.step()
         first_scheduler.step()
         second_optimizer.step()
         second_scheduler.step()
-        self.assertEqual(
+        self.assertAlmostEqual(
             second_optimizer.param_groups[0]["lr"],
             first_optimizer.param_groups[0]["lr"],
+            places=6,
         )
 
 

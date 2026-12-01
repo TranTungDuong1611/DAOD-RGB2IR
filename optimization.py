@@ -1,6 +1,6 @@
 """Detector-neutral optimizer and iteration-based LR scheduler builders."""
 
-from bisect import bisect_right
+import math
 
 import torch
 from torch import nn
@@ -8,33 +8,52 @@ from torch import nn
 from config import TrainingConfig
 
 
-class WarmupMultiStepLR(torch.optim.lr_scheduler.LRScheduler):
-    """Iteration scheduler whose complete schedule is checkpointable."""
+class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
+    """Linear warmup, optional flat plateau, then cosine decay to min_lr_ratio."""
 
     def __init__(
         self,
         optimizer,
-        milestones,
-        gamma: float,
-        warmup_factor: float,
+        *,
+        total_iters: int,
         warmup_iters: int,
+        warmup_factor: float,
+        decay_start_iter: int,
+        min_lr_ratio: float,
         last_epoch: int = -1,
     ) -> None:
-        self.milestones = tuple(milestones)
-        self.gamma = float(gamma)
-        self.warmup_factor = float(warmup_factor)
+        if total_iters <= 0:
+            raise ValueError("total_iters must be positive")
+        if warmup_iters < 0:
+            raise ValueError("warmup_iters must be non-negative")
+        if not math.isfinite(warmup_factor) or not 0.0 < warmup_factor <= 1.0:
+            raise ValueError("warmup_factor must be in (0, 1]")
+        if not math.isfinite(min_lr_ratio) or not 0.0 < min_lr_ratio <= 1.0:
+            raise ValueError("min_lr_ratio must be in (0, 1]")
+        self.total_iters = int(total_iters)
         self.warmup_iters = int(warmup_iters)
+        self.warmup_factor = float(warmup_factor)
+        # Never decay while warmup is still ramping up.
+        self.decay_start_iter = max(self.warmup_iters, int(decay_start_iter))
+        self.min_lr_ratio = float(min_lr_ratio)
         super().__init__(optimizer, last_epoch)
 
     def get_lr(self):
         iteration = self.last_epoch
         if self.warmup_iters > 0 and iteration < self.warmup_iters:
             alpha = iteration / self.warmup_iters
-            warmup = self.warmup_factor * (1.0 - alpha) + alpha
+            factor = self.warmup_factor * (1.0 - alpha) + alpha
+        elif iteration <= self.decay_start_iter or self.decay_start_iter >= self.total_iters:
+            factor = 1.0
         else:
-            warmup = 1.0
-        decay = self.gamma ** bisect_right(self.milestones, iteration)
-        return [base_lr * warmup * decay for base_lr in self.base_lrs]
+            progress = min(
+                1.0,
+                (iteration - self.decay_start_iter) / (self.total_iters - self.decay_start_iter),
+            )
+            factor = self.min_lr_ratio + 0.5 * (1.0 - self.min_lr_ratio) * (
+                1.0 + math.cos(math.pi * progress)
+            )
+        return [base_lr * factor for base_lr in self.base_lrs]
 
 
 def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.SGD:
@@ -52,17 +71,19 @@ def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.SGD
     )
 
 
-def build_lr_scheduler(optimizer, config: TrainingConfig):
-    """Build the linear-warmup MultiStep schedule used by D3T."""
+def build_lr_scheduler(optimizer, config: TrainingConfig) -> WarmupCosineLR:
+    """Build the warmup + flat-then-cosine schedule."""
 
     settings = config.optimizer
-    return WarmupMultiStepLR(
+    decay_start_iter = round(config.total_iters * settings.cosine_decay_start_fraction)
+    return WarmupCosineLR(
         optimizer,
-        milestones=settings.milestones,
-        gamma=settings.gamma,
-        warmup_factor=settings.warmup_factor,
+        total_iters=config.total_iters,
         warmup_iters=settings.warmup_iters,
+        warmup_factor=settings.warmup_factor,
+        decay_start_iter=decay_start_iter,
+        min_lr_ratio=settings.min_lr_ratio,
     )
 
 
-__all__ = ["WarmupMultiStepLR", "build_lr_scheduler", "build_optimizer"]
+__all__ = ["WarmupCosineLR", "build_lr_scheduler", "build_optimizer"]

@@ -96,8 +96,8 @@ def build_training_config(args) -> TrainingConfig:
             base_lr=args.lr,
             warmup_iters=args.warmup_iters,
             warmup_factor=args.warmup_factor,
-            milestones=tuple(args.lr_steps),
-            gamma=args.lr_gamma,
+            cosine_decay_start_fraction=args.lr_decay_start_fraction,
+            min_lr_ratio=args.min_lr_ratio,
         ),
         ema=EMAConfig(alpha=args.ema_alpha, start_steps=args.ema_start),
         loss=LossConfig(
@@ -278,8 +278,18 @@ def parse_args(argv=None):
     )
     parser.add_argument("--warmup-iters", type=int, default=OptimizerConfig.warmup_iters)
     parser.add_argument("--warmup-factor", type=float, default=defaults.optimizer.warmup_factor)
-    parser.add_argument("--lr-steps", type=int, nargs="*", default=defaults.optimizer.milestones)
-    parser.add_argument("--lr-gamma", type=float, default=defaults.optimizer.gamma)
+    parser.add_argument(
+        "--lr-decay-start-fraction",
+        type=float,
+        default=defaults.optimizer.cosine_decay_start_fraction,
+        help="Run fraction at which cosine LR decay starts (flat plateau before this point)",
+    )
+    parser.add_argument(
+        "--min-lr-ratio",
+        type=float,
+        default=defaults.optimizer.min_lr_ratio,
+        help="Final cosine LR floor as a fraction of base_lr",
+    )
     parser.add_argument(
         "--min-sizes",
         type=int,
