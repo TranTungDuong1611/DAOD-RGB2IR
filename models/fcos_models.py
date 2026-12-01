@@ -184,10 +184,13 @@ def ema_update(
     student: nn.Module,
     alpha: float = EMAConfig.alpha,
     global_step: Optional[int] = None,
+    *,
+    update_step: Optional[int] = None,
 ) -> None:
-    """Update teacher parameters and buffers with the existing warmup decay."""
-    if global_step is not None:
-        warmup_alpha = (1.0 + global_step) / (10.0 + global_step)
+    """Update teacher parameters and buffers with per-teacher warmup decay."""
+    step = global_step if update_step is None else update_step
+    if step is not None:
+        warmup_alpha = (1.0 + step) / (10.0 + step)
         alpha = min(alpha, warmup_alpha)
 
     with torch.no_grad():

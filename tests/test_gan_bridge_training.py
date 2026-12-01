@@ -28,11 +28,12 @@ from test_curriculum_wrapper_integration import (
 
 
 def bridge_config(output_dir="outputs", **kwargs):
+    total_iters = kwargs.pop("total_iters", 100)
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
         gan_bridge=configs.GANBridgeConfig(checkpoint="fixture.pth"),
         aug=configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0),
-        workflow="gan_bridge", total_iters=100, device="cpu", output_dir=output_dir,
+        workflow="gan_bridge", total_iters=total_iters, device="cpu", output_dir=output_dir,
         **kwargs,
     )
 
@@ -279,7 +280,9 @@ class BridgeTrainingTests(unittest.TestCase):
             self.assertTrue(torch.isfinite(torch.tensor(item["total_loss"])))
             if iteration < 20:
                 self.assertFalse(trainer.ema_initialized)
-                self.assertEqual(item["ema_target"], "none")
+                expected_stage1_ema = "rgb" if iteration >= 10 else "none"
+                self.assertEqual(item["ema_target"], expected_stage1_ema)
+                self.assertEqual(item["teacher_names"], "none")
                 self.assertFalse(any(key.startswith("loss_kd") for key in item))
             else:
                 self.assertTrue(trainer.ema_initialized)
@@ -305,13 +308,16 @@ class BridgeTrainingTests(unittest.TestCase):
 
     def test_phase_mapping_and_ema_start_follow_bridge_durations(self):
         config = bridge_config(bridge_schedule=configs.BridgeScheduleConfig(phase_fractions=(0.1, 0.3, 0.5, 0.7, 1.0)))
-        self.assertEqual(config.ema.start_steps, 10)
+        self.assertEqual(config.ema.start_steps, 5)
         self.assertEqual(config.optimizer.warmup_iters, 10)
         self.assertEqual([config.get_phase(i) for i in (0, 10, 30, 50, 70, 100)], [
             configs.Phase.PHASE1_RGB_WARMUP, configs.Phase.PHASE2_TRANSITION,
             configs.Phase.PHASE3_ADAPTATION, configs.Phase.PHASE3_ADAPTATION,
             configs.Phase.PHASE4_IR_FOCUS, configs.Phase.PHASE4_IR_FOCUS,
         ])
+        # Explicit ema.start_steps anywhere inside RGB warmup [0, warmup_end] is valid.
+        explicit = bridge_config(ema=configs.EMAConfig(start_steps=20))
+        self.assertEqual(explicit.ema.start_steps, 20)
         with self.assertRaises(ValueError):
             bridge_config(ema=configs.EMAConfig(start_steps=30))
         with self.assertRaises(ValueError):
@@ -329,7 +335,7 @@ class BridgeTrainingTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", argv):
             config = build_training_config(parse_args())
         self.assertEqual(config.gan_bridge.checkpoint, "G_A.pth")
-        self.assertEqual(config.ema.start_steps, 10)
+        self.assertEqual(config.ema.start_steps, 5)
         self.assertEqual(config.gan_bridge.saga_student_alphas, (1, 0.8, 0.6, 0.4, 0.2))
         self.assertEqual(config.gan_bridge.source_sup_weight, 0.75)
 
@@ -385,6 +391,97 @@ class BridgeTrainingTests(unittest.TestCase):
         optimized = {id(p) for group in trainer.optimizer.param_groups for p in group["params"]}
         self.assertTrue(optimized.isdisjoint(id(p) for p in translator.parameters()))
         self.assertEqual(trainer.train_one_iteration()["global_step"], 1)
+
+    def test_stage1_rgb_ema_seeds_ir_teacher_with_per_teacher_update_counters(self):
+        config = bridge_config(
+            total_iters=20,
+            ema=configs.EMAConfig(alpha=0.9996),
+        )
+        self.assertEqual(config.ema.start_steps, 2)
+        trainer = make_trainer(config)
+        initial_ir_weight = trainer.ir_teacher.adapter.weight.detach().clone()
+
+        # Steps 0..1: first half of Stage 1 -> no EMA, no teacher initialized.
+        for _ in range(2):
+            log = trainer.train_one_iteration()
+            self.assertEqual(trainer.initialized_teachers, set())
+            self.assertFalse(trainer.ema_initialized)
+            self.assertEqual(trainer.ema_updates, {"rgb": 0, "ir": 0})
+            self.assertEqual(log["ema_target"], "none")
+            self.assertEqual(log["teacher_names"], "none")
+
+        # Steps 2..3: second half of Stage 1 -> smooth rgb_teacher only, keep ir_teacher untouched.
+        for expected_rgb_updates in (1, 2):
+            log = trainer.train_one_iteration()
+            self.assertEqual(trainer.initialized_teachers, {"rgb"})
+            self.assertFalse(trainer.ema_initialized)
+            self.assertEqual(trainer.ema_updates, {"rgb": expected_rgb_updates, "ir": 0})
+            self.assertEqual(log["ema_target"], "rgb")
+            self.assertEqual(log["teacher_names"], "none")
+            self.assertFalse(any(k.startswith("loss_kd") for k in log))
+            self.assertTrue(torch.equal(trainer.ir_teacher.adapter.weight, initial_ir_weight))
+
+        # Smoothed rgb_teacher differs from raw student at end of Stage 1.
+        smoothed_rgb = trainer.rgb_teacher.adapter.weight.detach().clone()
+        raw_student = trainer.student.adapter.weight.detach().clone()
+        self.assertFalse(torch.equal(smoothed_rgb, raw_student))
+
+        # Step 4 (first step of Stage 2): ir_teacher copies smoothed rgb_teacher (not raw student).
+        copied_ir = []
+
+        def spy_init(source, teachers, *, names):
+            from models.fcos_models import copy_student_to_teacher
+            for name in names:
+                copy_student_to_teacher(teachers[name], source)
+                if name == "ir":
+                    copied_ir.append(teachers["ir"].adapter.weight.detach().clone())
+
+        with mock.patch("models.fcos_models.initialize_teachers", side_effect=spy_init):
+            log4 = trainer.train_one_iteration()
+        self.assertTrue(trainer.ema_initialized)
+        self.assertEqual(trainer.initialized_teachers, {"rgb", "ir"})
+        self.assertEqual(len(copied_ir), 1)
+        torch.testing.assert_close(copied_ir[0], smoothed_rgb)
+        self.assertFalse(torch.allclose(copied_ir[0], raw_student))
+
+        # Run remaining Stage 2 steps and verify ir_teacher's counter started at 0 and advances per IR step.
+        ir_steps_seen = 1 if log4["ema_target"] == "ir" else 0
+        rgb_steps_seen = 2 + (1 if log4["ema_target"] == "rgb" else 0)
+        for _ in range(3):
+            item = trainer.train_one_iteration()
+            if item["ema_target"] == "ir":
+                ir_steps_seen += 1
+            elif item["ema_target"] == "rgb":
+                rgb_steps_seen += 1
+        self.assertGreater(ir_steps_seen, 0)
+        self.assertEqual(trainer.ema_updates, {"rgb": rgb_steps_seen, "ir": ir_steps_seen})
+
+    def test_resume_mid_stage1_preserves_rgb_smoothing_and_seeds_ir_at_stage2(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = bridge_config(directory, total_iters=20, ema=configs.EMAConfig(alpha=0.9996))
+            trainer = make_trainer(config)
+            for _ in range(3):
+                trainer.train_one_iteration()
+            self.assertEqual(trainer.initialized_teachers, {"rgb"})
+            self.assertEqual(trainer.ema_updates, {"rgb": 1, "ir": 0})
+            trainer.save_checkpoint("mid_s1.pth")
+
+            resumed = make_trainer(config)
+            resumed.load_checkpoint(str(Path(directory) / "mid_s1.pth"))
+            self.assertEqual(resumed.initialized_teachers, {"rgb"})
+            self.assertFalse(resumed.ema_initialized)
+            self.assertEqual(resumed.ema_updates, {"rgb": 1, "ir": 0})
+
+            # Step 3 should NOT re-initialize rgb_teacher; step 4 initializes ir_teacher from rgb_teacher.
+            log3 = resumed.train_one_iteration()
+            self.assertEqual(log3["ema_target"], "rgb")
+            self.assertEqual(resumed.ema_updates, {"rgb": 2, "ir": 0})
+            self.assertFalse(resumed.ema_initialized)
+
+            log4 = resumed.train_one_iteration()
+            self.assertTrue(resumed.ema_initialized)
+            self.assertEqual(resumed.initialized_teachers, {"rgb", "ir"})
+            self.assertEqual(log4["bridge_stage"], 2)
 
 
 if __name__ == "__main__":

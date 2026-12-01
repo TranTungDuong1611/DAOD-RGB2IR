@@ -154,3 +154,63 @@ def test_policy_uses_restored_scheduler_without_consuming_training_rng():
     actual = [policy.resolve_step(config, resumed, step, ema_initialized=True) for step in range(53, 100)]
     assert actual == expected
     assert torch.equal(rng, torch.random.get_rng_state())
+
+
+def test_bridge_stage1_smooths_rgb_teacher_then_seeds_ir_teacher_at_stage2():
+    config = TrainingConfig(
+        workflow="gan_bridge",
+        total_iters=20,
+        gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+    )
+    assert config.ema.start_steps == 2
+    scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
+
+    # First half of Stage 1 (steps 0..1): no teacher initialized, no EMA/KD/FC.
+    for step in (0, 1):
+        plan = policy.resolve_step(config, scheduler, step, ema_initialized=False, initialized_teachers=())
+        assert plan.initialize_teacher_names == ()
+        assert plan.ema_target is None
+        assert plan.distillation == ()
+        assert plan.feature_consistency_weight == 0.0
+
+    # Step 2 (ema.start_steps): initialize rgb from student, smooth rgb via EMA, keep KD/FC off.
+    plan2 = policy.resolve_step(config, scheduler, 2, ema_initialized=False, initialized_teachers=())
+    assert plan2.initialize_teacher_names == ("rgb",)
+    assert plan2.initialize_teacher_source == "student"
+    assert plan2.ema_target == "rgb"
+    assert plan2.distillation == ()
+    assert plan2.feature_consistency_weight == 0.0
+    meta2 = plan2.log_metadata(did_step=True, ema_initialized=False, initialized_teachers={"rgb"})
+    assert meta2["teacher_names"] == "none"
+    assert meta2["ema_target"] == "rgb"
+
+    # Step 3 (still Stage 1): rgb already initialized, continue smoothing rgb without KD/FC.
+    plan3 = policy.resolve_step(config, scheduler, 3, ema_initialized=False, initialized_teachers=("rgb",))
+    assert plan3.initialize_teacher_names == ()
+    assert plan3.ema_target == "rgb"
+    assert plan3.distillation == ()
+    assert plan3.feature_consistency_weight == 0.0
+
+    # Step 4 (Stage 2 start): initialize ir from smoothed rgb teacher, activate KD and EMA.
+    plan4 = policy.resolve_step(config, scheduler, 4, ema_initialized=False, initialized_teachers=("rgb",))
+    assert plan4.initialize_teacher_names == ("ir",)
+    assert plan4.initialize_teacher_source == "rgb"
+    assert len(plan4.distillation) == 1
+    assert plan4.ema_target in {"rgb", "ir"}
+
+
+def test_bridge_explicit_ema_start_at_warmup_end_initializes_both_from_student():
+    config = TrainingConfig(
+        workflow="gan_bridge",
+        total_iters=20,
+        ema=EMAConfig(start_steps=4),
+        gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+    )
+    scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
+    for step in range(4):
+        plan = policy.resolve_step(config, scheduler, step, ema_initialized=False, initialized_teachers=())
+        assert plan.initialize_teacher_names == ()
+        assert plan.ema_target is None
+    plan4 = policy.resolve_step(config, scheduler, 4, ema_initialized=False, initialized_teachers=())
+    assert plan4.initialize_teacher_names == ("rgb", "ir")
+    assert plan4.initialize_teacher_source == "student"

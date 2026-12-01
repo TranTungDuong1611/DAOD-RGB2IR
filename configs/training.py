@@ -135,12 +135,14 @@ class TrainingConfig:
             if self.teacher_mode != "two_teacher":
                 raise ValueError("gan_bridge requires teacher_mode='two_teacher'")
             warmup_end = self.bridge_schedule.phase_ends(self.total_iters)[0]
-            if self.ema.start_steps is not None and self.ema.start_steps != warmup_end:
-                raise ValueError("gan_bridge EMA start must match the end of RGB warmup")
+            if self.ema.start_steps is not None and not 0 <= self.ema.start_steps <= warmup_end:
+                raise ValueError("gan_bridge EMA start must be within RGB warmup [0, warmup_end]")
         if self.optimizer.warmup_iters is None:
             self.optimizer.warmup_iters = min(self.optimizer.warmup_max_iters, warmup_end)
         if self.ema.start_steps is None:
-            self.ema.start_steps = warmup_end
+            self.ema.start_steps = (
+                warmup_end // 2 if self.workflow == "gan_bridge" else warmup_end
+            )
 
     def get_phase(self, global_step: int) -> Phase:
         """Determines the phase using CurriculumConfig boundaries."""

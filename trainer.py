@@ -15,7 +15,7 @@ from training import checkpointing
 from training.data_flow import RouteDataFlow
 from training.loss_flow import LossFlow
 from training.observability import log_iteration
-from training.step_policy import resolve_step
+from training.step_policy import configured_teacher_names, resolve_step
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,21 @@ class CurriculumDomainAdaptationTrainer:
         self.best_map = -1.0
         self.best_rgb_map = -1.0
         self.loss_history = defaultdict(list)
-        self.ema_initialized = False
+        self.initialized_teachers: set[str] = set()
+        self.ema_updates: Dict[str, int] = {"rgb": 0, "ir": 0}
+
+    @property
+    def ema_initialized(self) -> bool:
+        configured = configured_teacher_names(self.config)
+        return bool(configured) and set(configured).issubset(self.initialized_teachers)
+
+    @ema_initialized.setter
+    def ema_initialized(self, value: bool) -> None:
+        if value:
+            self.initialized_teachers = set(configured_teacher_names(self.config))
+        else:
+            self.initialized_teachers = set()
+
     def _teacher_models(self):
         # References stay on the trainer so checkpoint keys and ownership are unchanged.
         return {"rgb": self.rgb_teacher, "ir": self.ir_teacher}
@@ -65,6 +79,7 @@ class CurriculumDomainAdaptationTrainer:
         plan = resolve_step(
             self.config, self.scheduler, self.global_step,
             ema_initialized=self.ema_initialized,
+            initialized_teachers=self.initialized_teachers,
         )
 
         # Data preparation: obtain one source batch with aligned student/teacher
@@ -83,10 +98,17 @@ class CurriculumDomainAdaptationTrainer:
 
         # Establish teacher references before any forward that can consume them.
         if plan.initialize_teacher_names:
-            fcos_models.initialize_teachers(
-                self.student, self._teacher_models(), names=plan.initialize_teacher_names,
+            source_model = (
+                self.student
+                if plan.initialize_teacher_source == "student"
+                else self._teacher_for_name(plan.initialize_teacher_source)
             )
-            self.ema_initialized = True
+            fcos_models.initialize_teachers(
+                source_model, self._teacher_models(), names=plan.initialize_teacher_names,
+            )
+            self.initialized_teachers.update(plan.initialize_teacher_names)
+            for name in plan.initialize_teacher_names:
+                self.ema_updates[name] = 0
 
         # Student forward: choose resize once and reuse this raw output for
         # every applicable loss, avoiding a second student forward for KD.
@@ -186,12 +208,14 @@ class CurriculumDomainAdaptationTrainer:
         # Teacher update: follow an eligible student update with EMA only for
         # the teacher targeted by this route and enabled by the experiment.
         if did_step and plan.ema_target is not None:
+            ema_step = self.ema_updates.get(plan.ema_target, 0)
             fcos_models.ema_update(
                 self._teacher_for_name(plan.ema_target),
                 self.student,
                 alpha=self.config.ema.alpha,
-                global_step=self.global_step,
+                update_step=ema_step,
             )
+            self.ema_updates[plan.ema_target] = ema_step + 1
 
         # Observation and progress: collect detached values after updates, then
         # advance the global step once and return the existing metric payload.
@@ -200,7 +224,11 @@ class CurriculumDomainAdaptationTrainer:
         logs["phase"] = plan.phase.name
         logs["ema_initialized"] = float(self.ema_initialized)
         logs["lr"] = iteration_lr
-        logs.update(plan.log_metadata(did_step=did_step, ema_initialized=self.ema_initialized))
+        logs.update(plan.log_metadata(
+            did_step=did_step,
+            ema_initialized=self.ema_initialized,
+            initialized_teachers=self.initialized_teachers,
+        ))
         self.loss_history[plan.step_name].append(logs["total_loss"])
         self.global_step += 1
         logs["global_step"] = self.global_step

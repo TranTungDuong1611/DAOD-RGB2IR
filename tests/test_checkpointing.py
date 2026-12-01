@@ -71,6 +71,25 @@ class CheckpointingTests(unittest.TestCase):
             self.assertEqual(resumed.evaluator.last_full_pseudo_label_eval_step, 0)
             self.assertEqual(resumed.train_one_iteration(), trainer.train_one_iteration())
 
+    def test_legacy_checkpoint_without_ema_counters_falls_back_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = build_config(output_dir=directory)
+            trainer, _, _, _ = build_trainer(config)
+            for _ in range(3):
+                trainer.train_one_iteration()
+            trainer.save_checkpoint("legacy.pth")
+            path = Path(directory) / "legacy.pth"
+            payload = torch.load(path, weights_only=False)
+            payload.pop("initialized_teachers", None)
+            payload.pop("ema_updates", None)
+            torch.save(payload, path)
+
+            resumed, _, _, _ = build_trainer(config)
+            resumed.load_checkpoint(str(path))
+            self.assertTrue(resumed.ema_initialized)
+            self.assertEqual(resumed.initialized_teachers, {"rgb", "ir"})
+            self.assertEqual(resumed.ema_updates, {"rgb": 3, "ir": 3})
+
 
 if __name__ == "__main__":
     unittest.main()

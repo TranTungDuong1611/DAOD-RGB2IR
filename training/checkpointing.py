@@ -30,6 +30,8 @@ def save_checkpoint(trainer, filename: str) -> None:
         "best_map": trainer.best_map,
         "best_rgb_map": trainer.best_rgb_map,
         "ema_initialized": trainer.ema_initialized,
+        "initialized_teachers": sorted(trainer.initialized_teachers),
+        "ema_updates": dict(trainer.ema_updates),
         "evaluation": None if evaluator is None else evaluator.state_dict(),
     }
     torch.save(payload, path)
@@ -66,7 +68,24 @@ def load_checkpoint(trainer, path: str) -> None:
     if trainer.evaluator is not None:
         trainer.evaluator.load_state_dict(evaluator_state)
     trainer.global_step = int(checkpoint.get("global_step", 0))
-    trainer.ema_initialized = bool(checkpoint.get("ema_initialized", False))
+    if checkpoint.get("initialized_teachers") is not None:
+        trainer.initialized_teachers = set(checkpoint["initialized_teachers"])
+    else:
+        trainer.ema_initialized = bool(checkpoint.get("ema_initialized", False))
+    saved_ema_updates = checkpoint.get("ema_updates")
+    if isinstance(saved_ema_updates, dict):
+        trainer.ema_updates = {
+            "rgb": int(saved_ema_updates.get("rgb", 0)),
+            "ir": int(saved_ema_updates.get("ir", 0)),
+        }
+    else:
+        # Legacy checkpoints did not track per-teacher EMA counts; preserve
+        # smooth decay on resume instead of restarting warmup from 0.
+        fallback = trainer.global_step if trainer.ema_initialized else 0
+        trainer.ema_updates = {
+            name: (fallback if name in trainer.initialized_teachers else 0)
+            for name in ("rgb", "ir")
+        }
     logger.info("Resumed from step %s", trainer.global_step)
 
 

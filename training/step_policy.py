@@ -23,6 +23,7 @@ class StepPlan:
     distillation: tuple[tuple[str, DistillationSettings], ...]
     initialize_teacher_names: tuple[str, ...]
     ema_target: str | None
+    initialize_teacher_source: str = "student"
     appearance_domain: str | None = None
     bridge_stage: int | None = None
     domain_ratio: tuple[float, ...] | None = None
@@ -32,17 +33,37 @@ class StepPlan:
     def color_consistency(self) -> bool:
         return self.feature_consistency_weight > 0.0
 
-    def log_metadata(self, *, did_step: bool, ema_initialized: bool) -> dict:
+    def log_metadata(
+        self,
+        *,
+        did_step: bool,
+        ema_initialized: bool,
+        initialized_teachers=None,
+    ) -> dict:
         """Keep bridge diagnostics aligned with the decisions actually executed."""
         if self.bridge_stage is None:
             return {}
+        ready_teachers = (
+            set(initialized_teachers)
+            if initialized_teachers is not None
+            else ({"rgb", "ir"} if ema_initialized else set())
+        )
+        ema_active = (
+            did_step
+            and self.ema_target is not None
+            and self.ema_target in ready_teachers
+        )
         metadata = {
             "domain": self.appearance_domain,
             "source_domain": self.source_domain,
             "bridge_stage": self.bridge_stage + 1,
             "domain_ratio": self.domain_ratio,
-            "teacher_names": ",".join(self.teacher_names) if ema_initialized else "none",
-            "ema_target": self.ema_target if did_step and ema_initialized and self.ema_target else "none",
+            "teacher_names": (
+                ",".join(self.teacher_names)
+                if ema_initialized and self.teacher_names
+                else "none"
+            ),
+            "ema_target": self.ema_target if ema_active else "none",
             "supervised_weight": self.supervised_weight if self.use_gt else 0.0,
             "distill_weight": self.distill_weight,
             "feature_consistency_weight": self.feature_consistency_weight,
@@ -90,6 +111,7 @@ def resolve_step(
     global_step: int,
     *,
     ema_initialized: bool,
+    initialized_teachers=None,
 ) -> StepPlan:
     """Select one route and resolve its policy without touching training objects.
 
@@ -135,13 +157,34 @@ def resolve_step(
 
     configured_names = configured_teacher_names(config)
     teacher_names = tuple(name for name in route.teacher_names if name in configured_names)
-    initialize_names = (
-        configured_names
-        if config.workflow != "rgb_baseline" and not ema_initialized
-        and global_step >= config.ema.start_steps
-        else ()
+    ready_before = (
+        set(initialized_teachers)
+        if initialized_teachers is not None
+        else (set(configured_names) if ema_initialized else set())
     )
-    teachers_ready = ema_initialized or bool(initialize_names)
+    initialize_names: tuple[str, ...] = ()
+    initialize_source = "student"
+    if config.workflow == "gan_bridge":
+        if stage == 0:
+            # Second half of Stage 1: seed rgb_teacher from student and smooth it via EMA (no KD/FC).
+            if global_step >= config.ema.start_steps and "rgb" not in ready_before:
+                initialize_names = ("rgb",)
+                initialize_source = "student"
+        else:
+            missing = tuple(name for name in configured_names if name not in ready_before)
+            if missing:
+                initialize_names = missing
+                # When Stage 1 already smoothed rgb_teacher, seed ir_teacher from it.
+                initialize_source = "rgb" if missing == ("ir",) and "rgb" in ready_before else "student"
+    elif (
+        config.workflow != "rgb_baseline"
+        and not ready_before.issuperset(configured_names)
+        and global_step >= config.ema.start_steps
+    ):
+        initialize_names = tuple(name for name in configured_names if name not in ready_before)
+
+    ready_after = ready_before | set(initialize_names)
+    teachers_ready = bool(configured_names) and ready_after.issuperset(configured_names)
     distillation = (
         tuple((name, distillation_settings(config, name, phase)) for name in teacher_names)
         if config.workflow != "rgb_baseline" and teachers_ready and distill_weight > 0
@@ -164,6 +207,11 @@ def resolve_step(
         elif student_alpha is not None and student_alpha < 1.0:
             feature_consistency_weight = config.loss.color_consistency_weight
 
+    if config.workflow == "gan_bridge" and stage == 0:
+        ema_target = "rgb" if "rgb" in ready_after else None
+    else:
+        ema_target = route.ema_target if teachers_ready and route.ema_target in teacher_names else None
+
     return StepPlan(
         step_name=step_name,
         phase=phase,
@@ -176,7 +224,8 @@ def resolve_step(
         teacher_names=teacher_names,
         distillation=distillation,
         initialize_teacher_names=initialize_names,
-        ema_target=route.ema_target if teachers_ready and route.ema_target in teacher_names else None,
+        ema_target=ema_target,
+        initialize_teacher_source=initialize_source,
         appearance_domain=domain,
         bridge_stage=stage,
         domain_ratio=domain_ratio,

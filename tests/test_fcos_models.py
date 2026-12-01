@@ -58,6 +58,16 @@ class TeacherLifecycleTests(unittest.TestCase):
                 self.assertEqual(teacher.num_batches_tracked.item(), 7)
                 self.assertIsNone(student.weight.grad)
 
+    def test_ema_update_step_overrides_global_step_for_per_teacher_warmup(self):
+        student = torch.nn.BatchNorm1d(2)
+        teacher = copy.deepcopy(student).requires_grad_(False)
+        with torch.no_grad():
+            student.weight.fill_(10.0)
+            teacher.weight.zero_()
+        # Even when global_step is large, update_step=0 uses warmup alpha=1/10 -> 0.1*0 + 0.9*10 = 9.0.
+        fcos_models.ema_update(teacher, student, alpha=0.9996, global_step=2000, update_step=0)
+        torch.testing.assert_close(teacher.weight, torch.full((2,), 9.0))
+
     def test_teacher_forward_uses_eval_without_autograd_and_reuses_geometry(self):
         class Teacher(torch.nn.Module):
             def raw(self, images, **kwargs):

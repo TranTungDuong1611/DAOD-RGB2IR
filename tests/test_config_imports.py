@@ -36,7 +36,7 @@ class ConfigImportTests(unittest.TestCase):
                 workflow='gan_bridge', total_iters=100,
                 gan_bridge=GANBridgeConfig(checkpoint='G_A.pth'),
             )
-            assert config.ema.start_steps == 20
+            assert config.ema.start_steps == 10
             assert config.get_phase(20) is Phase.PHASE2_TRANSITION
             assert not any(name in sys.modules for name in ('torch', 'torchvision', 'models'))
         """)
