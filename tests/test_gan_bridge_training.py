@@ -29,9 +29,10 @@ from test_curriculum_wrapper_integration import (
 
 def bridge_config(output_dir="outputs", **kwargs):
     total_iters = kwargs.pop("total_iters", 100)
+    gan_bridge = kwargs.pop("gan_bridge", configs.GANBridgeConfig(checkpoint="fixture.pth"))
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
-        gan_bridge=configs.GANBridgeConfig(checkpoint="fixture.pth"),
+        gan_bridge=gan_bridge,
         aug=configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0),
         workflow="gan_bridge", total_iters=total_iters, device="cpu", output_dir=output_dir,
         **kwargs,
@@ -482,6 +483,116 @@ class BridgeTrainingTests(unittest.TestCase):
             self.assertTrue(resumed.ema_initialized)
             self.assertEqual(resumed.initialized_teachers, {"rgb", "ir"})
             self.assertEqual(log4["bridge_stage"], 2)
+
+    def test_ir_real_rgb_teacher_weights_validation_and_cli(self):
+        from example_flir import build_training_config, parse_args
+
+        for bad in (
+            (0.0, 0.0, 0.5, 0.4),
+            (0.0, 0.0, -0.1, 0.4, 0.3),
+            (0.0, 0.0, 1.0, 0.4, 0.3),
+            (0.0, 0.0, 1.2, 0.4, 0.3),
+            (0.0, 0.0, float("nan"), 0.4, 0.3),
+            (0.0, 0.0, float("inf"), 0.4, 0.3),
+            (0.0, 0.0, True, 0.4, 0.3),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                configs.GANBridgeConfig(ir_real_rgb_teacher_weights=bad)
+
+        argv = [
+            "--data_root", "synthetic", "--workflow", "gan_bridge", "--gan-weights", "G_A.pth",
+            "--bridge-ir-real-rgb-weights", "0", "0", "0.45", "0.35", "0.25",
+        ]
+        cfg = build_training_config(parse_args(argv))
+        self.assertEqual(cfg.gan_bridge.ir_real_rgb_teacher_weights, (0.0, 0.0, 0.45, 0.35, 0.25))
+
+    def test_dual_teacher_ir_real_exact_convex_loss_and_ir_only_ema(self):
+        # Verify exact convex combination total_loss = (1 - w_rgb) * L_ir + w_rgb * L_rgb
+        # across Stages 3, 4, 5, and confirm ONLY ir_teacher receives EMA updates.
+        for stage_idx, expected_rgb_w in ((2, 0.5), (3, 0.4), (4, 0.3)):
+            with self.subTest(stage=stage_idx + 1, rgb_w=expected_rgb_w):
+                ratios = ((1, 0, 0, 0),) + ((0, 0, 0, 1),) * 4
+                cfg = bridge_config(
+                    total_iters=10,
+                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=ratios),
+                    ema=configs.EMAConfig(alpha=0.5, start_steps=2),
+                )
+                trainer = make_trainer(cfg)
+                # Fast-forward scheduler to start of target stage and set distinct teacher weights.
+                target_step = stage_idx * 2
+                for step in range(target_step):
+                    trainer.scheduler.get_next_domain(step)
+                trainer.global_step = target_step
+                trainer.initialized_teachers = {"rgb", "ir"}
+                trainer.ema_updates = {"rgb": 5, "ir": 7}
+                with torch.no_grad():
+                    trainer.student.adapter.weight.fill_(1.0)
+                    trainer.ir_teacher.adapter.weight.fill_(2.0)
+                    trainer.rgb_teacher.adapter.weight.fill_(5.0)
+                rgb_before = trainer.rgb_teacher.adapter.weight.detach().clone()
+                ir_before = trainer.ir_teacher.adapter.weight.detach().clone()
+
+                recorded_settings = []
+                original_distill = trainer.student.distill_from_outputs
+
+                def spy_distill(student_out, teacher_out, settings):
+                    recorded_settings.append((settings.top_ratio, settings.min_hm))
+                    return original_distill(student_out, teacher_out, settings)
+
+                with (
+                    mock.patch.object(trainer.student, "raw", wraps=trainer.student.raw) as spy_raw,
+                    mock.patch.object(trainer.student, "distill_from_outputs", side_effect=spy_distill),
+                ):
+                    logs = trainer.train_one_iteration()
+
+                # Student forwards exactly once; both teachers distill with IR-domain thresholds.
+                self.assertEqual(spy_raw.call_count, 1)
+                expected_ir_thresh = (0.015, 0.35) if stage_idx < 4 else (0.030, 0.25)
+                self.assertEqual(recorded_settings, [expected_ir_thresh, expected_ir_thresh])
+                self.assertEqual(logs["domain"], "ir_real")
+                self.assertEqual(logs["teacher_names"], "ir,rgb")
+                self.assertEqual(logs["ema_target"], "ir")
+                self.assertIn("loss_kd_cls_ir", logs)
+                self.assertIn("loss_kd_cls_rgb", logs)
+                # In the stub wrapper, loss_kd_cls_ir == (1 - 2)^2 = 1.0 and loss_kd_cls_rgb == (1 - 5)^2 = 16.0.
+                # LossFlow weights KD logits by 4.0 and scales each teacher by (1 - w_rgb) and w_rgb.
+                expected_ir_term = 4.0 * (1.0 - expected_rgb_w) * 1.0
+                expected_rgb_term = 4.0 * expected_rgb_w * 16.0
+                self.assertAlmostEqual(logs["loss_kd_cls_ir"], expected_ir_term, places=5)
+                self.assertAlmostEqual(logs["loss_kd_cls_rgb"], expected_rgb_term, places=5)
+                self.assertAlmostEqual(logs["total_loss"], expected_ir_term + expected_rgb_term, places=5)
+                # Strictly IR teacher EMA only: rgb_teacher weights and counter stay untouched.
+                self.assertTrue(torch.equal(trainer.rgb_teacher.adapter.weight, rgb_before))
+                self.assertFalse(torch.equal(trainer.ir_teacher.adapter.weight, ir_before))
+                self.assertEqual(trainer.ema_updates, {"rgb": 5, "ir": 8})
+                self.assertIsNone(trainer.rgb_teacher.adapter.weight.grad)
+                self.assertIsNone(trainer.ir_teacher.adapter.weight.grad)
+
+    def test_dual_teacher_ir_real_can_be_disabled_with_zero_rgb_weights(self):
+        ratios = ((1, 0, 0, 0),) + ((0, 0, 0, 1),) * 4
+        cfg = bridge_config(
+            total_iters=10,
+            gan_bridge=configs.GANBridgeConfig(
+                checkpoint="fixture.pth",
+                ir_real_rgb_teacher_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
+            ),
+            bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=ratios),
+            ema=configs.EMAConfig(alpha=0.5, start_steps=2),
+        )
+        trainer = make_trainer(cfg)
+        for step in range(8):
+            trainer.scheduler.get_next_domain(step)
+        trainer.global_step = 8
+        trainer.initialized_teachers = {"rgb", "ir"}
+        with torch.no_grad():
+            trainer.student.adapter.weight.fill_(1.0)
+            trainer.ir_teacher.adapter.weight.fill_(2.0)
+            trainer.rgb_teacher.adapter.weight.fill_(5.0)
+        logs = trainer.train_one_iteration()
+        self.assertEqual(logs["teacher_names"], "ir")
+        self.assertIn("loss_kd_cls_ir", logs)
+        self.assertNotIn("loss_kd_cls_rgb", logs)
+        self.assertAlmostEqual(logs["total_loss"], 4.0 * 1.0, places=5)
 
 
 if __name__ == "__main__":

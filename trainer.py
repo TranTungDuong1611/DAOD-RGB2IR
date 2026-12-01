@@ -145,7 +145,10 @@ class CurriculumDomainAdaptationTrainer:
             getattr(self.student.adapter, "prepare_color_consistency", None)
         )
         rgb_reference_output = None
-        for teacher_name, settings in plan.distillation:
+        teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
+        if len(teacher_weights) != len(plan.distillation):
+            raise ValueError("teacher_distill_weights must match distillation entries")
+        for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
             teacher = self._teacher_for_name(teacher_name)
             teacher_output = fcos_models.forward_teacher(
                 teacher,
@@ -161,7 +164,7 @@ class CurriculumDomainAdaptationTrainer:
                 teacher_output,
                 settings,
                 teacher_name=teacher_name,
-                phase_weight=plan.distill_weight,
+                phase_weight=plan.distill_weight * teacher_weight,
             )
 
         # The reference is pure RGB from the same source geometry. When RGB

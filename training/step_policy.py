@@ -28,6 +28,7 @@ class StepPlan:
     bridge_stage: int | None = None
     domain_ratio: tuple[float, ...] | None = None
     feature_consistency_weight: float = 0.0
+    teacher_distill_weights: tuple[float, ...] = ()
 
     @property
     def color_consistency(self) -> bool:
@@ -99,10 +100,14 @@ def bridge_route(config: TrainingConfig, stage: int, domain: str) -> StepRouting
         if domain != "rgb":
             raise ValueError("bridge warmup is RGB-only")
         return StepRouting(use_gt=True)
+    if domain == "ir_real":
+        rgb_weight = config.gan_bridge.ir_real_rgb_teacher_weights[stage]
+        teachers = ("ir", "rgb") if rgb_weight > 0.0 else ("ir",)
+        return StepRouting(ema_target="ir", use_gt=False, teacher_names=teachers)
     teacher = "rgb" if domain == "rgb" else "ir"
     if domain == "saga":
         teacher = config.gan_bridge.saga_teachers[stage]
-    return StepRouting(ema_target=teacher, use_gt=domain != "ir_real", teacher_names=(teacher,))
+    return StepRouting(ema_target=teacher, use_gt=True, teacher_names=(teacher,))
 
 
 def resolve_step(
@@ -185,11 +190,25 @@ def resolve_step(
 
     ready_after = ready_before | set(initialize_names)
     teachers_ready = bool(configured_names) and ready_after.issuperset(configured_names)
-    distillation = (
-        tuple((name, distillation_settings(config, name, phase)) for name in teacher_names)
-        if config.workflow != "rgb_baseline" and teachers_ready and distill_weight > 0
-        else ()
-    )
+    if config.workflow != "rgb_baseline" and teachers_ready and distill_weight > 0:
+        # On unlabeled real IR images, both teachers use IR-domain KD thresholds
+        # so rgb_teacher does not select noisy low-HM background rows.
+        use_ir_thresholds = config.workflow == "gan_bridge" and domain == "ir_real"
+        distillation = tuple(
+            (
+                name,
+                distillation_settings(config, "ir" if use_ir_thresholds else name, phase),
+            )
+            for name in teacher_names
+        )
+        if use_ir_thresholds and teacher_names == ("ir", "rgb"):
+            rgb_weight = float(config.gan_bridge.ir_real_rgb_teacher_weights[stage])
+            teacher_distill_weights = (1.0 - rgb_weight, rgb_weight)
+        else:
+            teacher_distill_weights = (1.0,) * len(distillation)
+    else:
+        distillation = ()
+        teacher_distill_weights = ()
     feature_consistency_weight = 0.0
     if (
         config.workflow != "rgb_baseline"
@@ -231,4 +250,5 @@ def resolve_step(
         bridge_stage=stage,
         domain_ratio=domain_ratio,
         feature_consistency_weight=feature_consistency_weight,
+        teacher_distill_weights=teacher_distill_weights,
     )

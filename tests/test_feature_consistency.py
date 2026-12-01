@@ -335,13 +335,39 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
 
     # Zero scale disables FC in Stage 5 across all domains.
     for domain in ("saga", "ir_gan", "ir_real"):
-        trainer, _, _ = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.0)
+        trainer, _, ir_images = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.0)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
             logs = trainer.train_one_iteration()
-        assert fwd.call_count == 1
-        assert fwd.call_args.args[0] is trainer.ir_teacher
+        if domain == "ir_real":
+            # Dual-Teacher KD on ir_real forwards both ir_teacher and rgb_teacher on clean ir_images (no FC).
+            assert fwd.call_count == 2
+            assert fwd.call_args_list[0].args[0] is trainer.ir_teacher
+            assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
+            torch.testing.assert_close(fwd.call_args_list[0].args[1], ir_images)
+            torch.testing.assert_close(fwd.call_args_list[1].args[1], ir_images)
+            assert logs["ema_target"] == "ir"
+            assert logs["teacher_names"] == "ir,rgb"
+            assert "loss_kd_cls_ir" in logs and "loss_kd_cls_rgb" in logs
+            assert trainer.ema_updates == {"rgb": 0, "ir": 1}
+            assert all(p.grad is None for p in trainer.rgb_teacher.parameters())
+            assert all(p.grad is None for p in trainer.ir_teacher.parameters())
+        else:
+            assert fwd.call_count == 1
+            assert fwd.call_args.args[0] is trainer.ir_teacher
         assert logs["feature_consistency_weight"] == 0.0
         assert "loss_color_consistency" not in logs
+
+    # Disabling ir_real RGB teacher weights returns ir_real to single-teacher (ir_teacher only).
+    trainer_single, _, _ = _make_real_fcos_bridge_trainer("ir_real", stage_idx=4, stage5_scale=0.0)
+    trainer_single.config.gan_bridge = GANBridgeConfig(
+        checkpoint="fixture.pth", ir_real_rgb_teacher_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+    with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
+        logs_single = trainer_single.train_one_iteration()
+    assert fwd.call_count == 1
+    assert fwd.call_args.args[0] is trainer_single.ir_teacher
+    assert logs_single["teacher_names"] == "ir"
+    assert "loss_kd_cls_rgb" not in logs_single
 
     # Full scale=1.0 retains the full Stage 2-4 weights.
     trainer_full, rgb_images, _ = _make_real_fcos_bridge_trainer("ir_gan", stage_idx=4, stage5_scale=1.0)

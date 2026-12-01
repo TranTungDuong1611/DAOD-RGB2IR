@@ -91,6 +91,7 @@ def build_training_config(args) -> TrainingConfig:
             saga_student_alphas=tuple(args.bridge_saga_student_alphas),
             saga_teacher_alphas=tuple(args.bridge_saga_teacher_alphas),
             saga_teachers=tuple(args.bridge_saga_teachers),
+            ir_real_rgb_teacher_weights=tuple(args.bridge_ir_real_rgb_weights),
         ),
         optimizer=OptimizerConfig(
             base_lr=args.lr,
@@ -355,6 +356,11 @@ def parse_args(argv=None):
     parser.add_argument("--bridge-saga-teacher-alphas", type=float, nargs=5, default=defaults.gan_bridge.saga_teacher_alphas)
     parser.add_argument("--bridge-saga-teachers", choices=("none", "rgb", "ir"), nargs=5,
                         default=defaults.gan_bridge.saga_teachers)
+    parser.add_argument(
+        "--bridge-ir-real-rgb-weights", type=float, nargs=5,
+        default=defaults.gan_bridge.ir_real_rgb_teacher_weights,
+        help="RGB teacher KD weight share on unlabeled ir_real per stage (0 disables; IR gets 1-w)",
+    )
     parser.add_argument(
         "--phase4-rgb-ratio", type=float, default=defaults.curriculum.phase4_rgb_sampling_ratio,
         help="Fraction of phase-4 steps using supervised RGB; use 0 for IR-only",
