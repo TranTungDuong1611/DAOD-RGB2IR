@@ -180,15 +180,15 @@ def build_default_settings(project_root=None):
         "mic_mask_ratio": defaults.aug.mic_mask_ratio,
         "rgb_teacher_thresholds": {
             "phase1": defaults.distill.rgb_teacher.phase1,
-            "phase2": (0.015, 0.40),
-            "phase3": (0.020, 0.35),
-            "phase4": (0.040, 0.35),
+            "phase2": defaults.distill.rgb_teacher.phase2,
+            "phase3": defaults.distill.rgb_teacher.phase3,
+            "phase4": defaults.distill.rgb_teacher.phase4,
         },
         "ir_teacher_thresholds": {
             "phase1": defaults.distill.ir_teacher.phase1,
-            "phase2": (0.005, 0.55),
-            "phase3": (0.010, 0.45),
-            "phase4": (0.015, 0.45),
+            "phase2": defaults.distill.ir_teacher.phase2,
+            "phase3": defaults.distill.ir_teacher.phase3,
+            "phase4": defaults.distill.ir_teacher.phase4,
         },
         "lr_decay_start_fraction": defaults.optimizer.cosine_decay_start_fraction,
         "min_lr_ratio": defaults.optimizer.min_lr_ratio,
@@ -297,7 +297,7 @@ def build_notebook(project_root, output_path=None):
           `intermediate → T_rgb(rgb)` (`weight=3.0`) and `ir_gan → T_rgb(rgb)` (`weight=1.5`); teachers remain frozen EMA.
         - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
-          RGB `P2=(1.5%, 0.40) · P3=(2.0%, 0.35) · P4=(4.0%, 0.35)` | IR `P2=(0.5%, 0.55) · P3=(1.0%, 0.45) · P4=(1.5%, 0.45)`.
+          RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
         - **Training from scratch (`resume=None`), 10,000 iterations** (all hyperparameters match canonical codebase defaults).
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),

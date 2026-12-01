@@ -138,13 +138,13 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(defaults.distill.ir_teacher.phase2, (0.005, 0.50))
         self.assertEqual(defaults.distill.ir_teacher.phase3, (0.015, 0.35))
         self.assertEqual(defaults.distill.ir_teacher.phase4, (0.030, 0.25))
-        # Notebook-only teacher threshold overrides.
-        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase2"], (0.015, 0.40))
-        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase3"], (0.020, 0.35))
-        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase4"], (0.040, 0.35))
-        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase2"], (0.005, 0.55))
-        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase3"], (0.010, 0.45))
-        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase4"], (0.015, 0.45))
+        # Notebook teacher thresholds match canonical codebase defaults.
+        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase2"], defaults.distill.rgb_teacher.phase2)
+        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase3"], defaults.distill.rgb_teacher.phase3)
+        self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase4"], defaults.distill.rgb_teacher.phase4)
+        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase2"], defaults.distill.ir_teacher.phase2)
+        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase3"], defaults.distill.ir_teacher.phase3)
+        self.assertEqual(SETTINGS["ir_teacher_thresholds"]["phase4"], defaults.distill.ir_teacher.phase4)
 
     def test_isolated_ipython_execution_without_checkout_loads_and_builds_config(self):
         code = f"""
@@ -202,12 +202,22 @@ assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
 assert cfg.optimizer.min_lr_ratio == 0.25
 assert cfg.total_iters == 10000
-assert cfg.distill.rgb_teacher.phase2 == (0.015, 0.40)
-assert cfg.distill.rgb_teacher.phase3 == (0.020, 0.35)
-assert cfg.distill.rgb_teacher.phase4 == (0.040, 0.35)
-assert cfg.distill.ir_teacher.phase2 == (0.005, 0.55)
-assert cfg.distill.ir_teacher.phase3 == (0.010, 0.45)
-assert cfg.distill.ir_teacher.phase4 == (0.015, 0.45)
+assert cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
+assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
+assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
+assert cfg.distill.ir_teacher.phase2 == (0.005, 0.50)
+assert cfg.distill.ir_teacher.phase3 == (0.015, 0.35)
+assert cfg.distill.ir_teacher.phase4 == (0.030, 0.25)
+
+custom_override = {{
+    "rgb_teacher_thresholds": {{"phase2": (0.015, 0.40)}},
+    "ir_teacher_thresholds": {{"phase4": (0.020, 0.30)}},
+}}
+with notebook_support.teacher_threshold_overrides(custom_override):
+    overridden_cfg = example_flir.build_training_config(train_args)
+assert overridden_cfg.distill.rgb_teacher.phase2 == (0.015, 0.40)
+assert overridden_cfg.distill.ir_teacher.phase4 == (0.020, 0.30)
+assert example_flir.build_training_config(train_args).distill.ir_teacher.phase4 == (0.030, 0.25)
 
 eval_args = evaluate_coco.parse_args([
     "--checkpoint", "/tmp/best_model.pth",
