@@ -105,6 +105,9 @@ class CurriculumDomainAdaptationTrainer:
             quality=self.config.loss.weight_quality,
             deltas=self.config.loss.weight_deltas,
             logits=self.config.loss.weight_logits,
+            sup_cls=self.config.loss.sup_weight_cls,
+            sup_box=self.config.loss.sup_weight_box,
+            sup_quality=self.config.loss.sup_weight_quality,
         )
         # Supervised contribution: use transformed GT only when this route and
         # the effective phase weight request it.

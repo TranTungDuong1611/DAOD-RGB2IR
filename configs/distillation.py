@@ -83,6 +83,11 @@ class LossConfig:
     Phase-based loss weights to control the balance between
     Supervised (Ground Truth) and Unsupervised (Knowledge Distillation) learning.
     """
+    # Supervised GT component weights (D3T/FCOS standard 1:1:1 balance).
+    sup_weight_cls: float = 1.0
+    sup_weight_box: float = 1.0
+    sup_weight_quality: float = 1.0
+    # Distillation component weights (D3T scales KD cls logits by 4.0).
     weight_logits: float = 4.0
     weight_deltas: float = 1.0
     weight_quality: float = 1.0
@@ -112,7 +117,13 @@ class LossConfig:
     def __post_init__(self):
         self.color_consistency_levels = tuple(self.color_consistency_levels)
         self.color_consistency_level_weights = tuple(self.color_consistency_level_weights)
-        for name in ("color_consistency_weight", "gan_feature_consistency_weight"):
+        for name in (
+            "sup_weight_cls",
+            "sup_weight_box",
+            "sup_weight_quality",
+            "color_consistency_weight",
+            "gan_feature_consistency_weight",
+        ):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")

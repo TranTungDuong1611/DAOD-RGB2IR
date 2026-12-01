@@ -258,8 +258,7 @@ class CurriculumIntegrationTests(unittest.TestCase):
             ema=EMAConfig(alpha=0.0, start_steps=0),
             total_iters=10, output_dir=output_dir,
         )
-        # Exercise the experiment's actual default supervised weight with an
-        # independently known classification contribution from TinyCriterion.
+        # Supervised classification uses sup_weight_cls=1.0, independent of KD's weight_logits=4.0.
         config.loss = LossConfig(weight_logits=4.0)
         return config
 
@@ -274,9 +273,9 @@ class CurriculumIntegrationTests(unittest.TestCase):
         torch.testing.assert_close(
             student_raw.call_args.args[0], torch.full((1, 3, 16, 16), 0.5)
         )
-        self.assertEqual(logs["sup_loss_cls"], 4.0)
-        self.assertEqual(logs["total_loss"], 4.0)
-        self.assertAlmostEqual(student.adapter.weight.item(), 0.2, places=6)
+        self.assertEqual(logs["sup_loss_cls"], 1.0)
+        self.assertEqual(logs["total_loss"], 1.0)
+        self.assertAlmostEqual(student.adapter.weight.item(), 0.8, places=6)
         self.assertEqual(student.criterion.distill_calls, 0)
         self.assertEqual(rgb_teacher.adapter.forward_calls, 0)
         self.assertEqual(ir_teacher.adapter.forward_calls, 0)
@@ -296,7 +295,8 @@ class CurriculumIntegrationTests(unittest.TestCase):
         self.assertIn("loss_kd_cls_ir", logs)
         self.assertEqual(student.criterion.distill_calls, 1)
         self.assertEqual(ir_teacher.adapter.forward_calls, 1)
-        self.assertAlmostEqual(student.adapter.weight.item(), 0.84, places=6)
+        # Step 1 (sup_weight_cls=1.0): 1.0 -> 0.8; Step 2 (KD weight_logits=4.0): 0.8 -> 0.96.
+        self.assertAlmostEqual(student.adapter.weight.item(), 0.96, places=6)
         self.assertEqual(ir_teacher.adapter.weight.item(), student.adapter.weight.item())
         self.assertEqual(rgb_teacher.adapter.weight.item(), 1.0)
 
@@ -411,6 +411,41 @@ class CurriculumIntegrationTests(unittest.TestCase):
         flow.total_loss.backward()
         self.assertEqual(student.adapter.weight.grad.item(), -0.5)
         self.assertIsNone(teacher.adapter.weight.grad)
+
+    def test_supervised_and_distill_use_independent_cls_weights(self):
+        loss_config = LossConfig()
+        self.assertEqual(loss_config.sup_weight_cls, 1.0)
+        self.assertEqual(loss_config.sup_weight_box, 1.0)
+        self.assertEqual(loss_config.sup_weight_quality, 1.0)
+        self.assertEqual(loss_config.weight_logits, 4.0)
+
+        flow = LossFlow(
+            uhl=loss_config.weight_uhl,
+            quality=loss_config.weight_quality,
+            deltas=loss_config.weight_deltas,
+            logits=loss_config.weight_logits,
+            sup_cls=loss_config.sup_weight_cls,
+            sup_box=loss_config.sup_weight_box,
+            sup_quality=loss_config.sup_weight_quality,
+        )
+        student = DetectorWrapper(TinyAdapter(), TinyCriterion())
+        teacher = DetectorWrapper(TinyAdapter(), TinyCriterion()).requires_grad_(False)
+        with torch.no_grad():
+            teacher.adapter.weight.fill_(2.0)
+        images = torch.zeros(1, 3, 16, 16)
+        targets = [{"boxes": torch.zeros((0, 4)), "labels": torch.zeros((0,), dtype=torch.long)}]
+        student_out = student.raw(images, targets, sample_ids=("sample",))
+        teacher_out = teacher.raw(images, sample_ids=("sample",))
+
+        flow.supervised(student, student_out, targets, phase_weight=1.0)
+        flow.distill(
+            student, student_out, teacher_out, None,
+            teacher_name="rgb", phase_weight=1.0,
+        )
+        # Supervised loss_cls=1.0 * sup_cls(1.0) = 1.0; KD loss_kd_cls=(1-2)^2 * logits(4.0) = 4.0.
+        self.assertEqual(flow.logs["sup_loss_cls"], 1.0)
+        self.assertEqual(flow.logs["loss_kd_cls_rgb"], 4.0)
+        self.assertEqual(flow.total_loss.item(), 5.0)
 
     def test_ema_copies_integral_buffers_and_interpolates_float_buffers(self):
         student = nn.BatchNorm1d(2)
