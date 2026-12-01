@@ -9,6 +9,7 @@ import torch.nn.functional as F
 from torchvision.ops import roi_align
 
 from configs.distillation import DistillConfig
+from configs.loss import LossConfig
 from configs.model import FCOSModelConfig
 from models.detector_adapter import (
     CriterionResult,
@@ -201,6 +202,45 @@ def select_distillation_masks(predictions, settings):
     return tuple(selected.split([len(p.boxes) for p in predictions]))
 
 
+_FPN_LEVEL_NUMBERS = {"p3": 3, "p4": 4, "p5": 5}
+
+
+def _assign_rois_to_levels(
+    boxes: Tensor,
+    levels: Sequence[str],
+    *,
+    assignment: str,
+    canonical_scale: float,
+) -> tuple[Optional[Tensor], ...]:
+    """Partition valid ROI rows ``[M, 5]`` across FPN levels."""
+    if assignment == "all":
+        return tuple(boxes for _ in levels)
+    if any(level not in _FPN_LEVEL_NUMBERS for level in levels):
+        raise ValueError("fpn_canonical assignment supports P3-P5 levels")
+    wh = (boxes[:, 3:5] - boxes[:, 1:3]).clamp_min(1e-6)
+    scales = torch.sqrt(wh[:, 0] * wh[:, 1])
+    # Canonical FPN level k = floor(4 + log2(sqrt(w*h) / canonical_scale)).
+    # With canonical_scale=112 (FCOS starts at P3, one octave above Faster R-CNN's P2):
+    #   sqrt(w*h) < 112 -> P3, [112, 224) -> P4, >= 224 -> P5.
+    target_levels = torch.floor(
+        4.0 + torch.log2(scales / float(canonical_scale)) + 1e-6
+    ).to(torch.long)
+    sorted_indices = sorted(range(len(levels)), key=lambda i: _FPN_LEVEL_NUMBERS[levels[i]])
+    sorted_numbers = torch.tensor(
+        [_FPN_LEVEL_NUMBERS[levels[i]] for i in sorted_indices],
+        device=boxes.device,
+        dtype=torch.long,
+    )
+    nearest_sorted = (target_levels[:, None] - sorted_numbers[None, :]).abs().argmin(dim=1)
+    sorted_to_orig = torch.tensor(sorted_indices, device=boxes.device, dtype=torch.long)
+    assigned_index = sorted_to_orig[nearest_sorted]
+    per_level = []
+    for index in range(len(levels)):
+        mask = assigned_index == index
+        per_level.append(boxes[mask] if bool(mask.any().item()) else None)
+    return tuple(per_level)
+
+
 class DetectionLossCriterion(DetectorCriterion):
     """HM-Focal supervised loss and position-wise distillation."""
 
@@ -223,12 +263,23 @@ class DetectionLossCriterion(DetectorCriterion):
         self.kd_gamma = float(kd_gamma)
         self.sup_box_loss_type = sup_box_loss_type
 
-    def color_consistency(self, pair: ObjectFeaturePair, *, level_weights) -> CriterionResult:
-        """Mean normalized object-feature L1 across the requested FPN levels.
+    def color_consistency(
+        self,
+        pair: ObjectFeaturePair,
+        *,
+        level_weights,
+        assignment: str = LossConfig.color_consistency_assignment,
+        canonical_scale: float = LossConfig.color_consistency_canonical_scale,
+        grid_size: int = LossConfig.color_consistency_grid_size,
+        metric: str = LossConfig.color_consistency_metric,
+    ) -> CriterionResult:
+        """Object-level feature consistency across configured FPN levels.
 
         ROIAlign uses GT in resized-image coordinates. Teacher features are
         detached before pooling; only student features receive this gradient.
-        Level weights are normalized so adding levels does not scale the loss.
+        With ``assignment="fpn_canonical"``, each box is matched to its canonical
+        FPN level (P3/P4/P5) and active level weights are renormalized so empty
+        levels never dilute the batch loss.
         """
         count = len(pair.student)
         if not count or any(
@@ -242,6 +293,14 @@ class DetectionLossCriterion(DetectorCriterion):
             or sum(level_weights) <= 0
         ):
             raise ValueError("color consistency weights must have a finite positive sum")
+        if assignment not in {"fpn_canonical", "all"}:
+            raise ValueError("color consistency assignment must be 'fpn_canonical' or 'all'")
+        if isinstance(canonical_scale, bool) or not math.isfinite(canonical_scale) or canonical_scale <= 0:
+            raise ValueError("color consistency canonical_scale must be finite and positive")
+        if isinstance(grid_size, bool) or not isinstance(grid_size, int) or grid_size < 1:
+            raise ValueError("color consistency grid_size must be a positive integer")
+        if metric not in {"cosine", "l1"}:
+            raise ValueError("color consistency metric must be 'cosine' or 'l1'")
         reference = pair.student[0]
         for student, teacher, scale in zip(pair.student, pair.teacher, pair.spatial_scales):
             if (
@@ -267,26 +326,56 @@ class DetectionLossCriterion(DetectorCriterion):
             if boxes.numel():
                 rois.append(torch.cat((boxes.new_full((len(boxes), 1), index), boxes), dim=1))
         losses = []
+        actives = []
         metrics = {"color_objects": sum(len(roi) for roi in rois)}
-        boxes = torch.cat(rois) if rois else None
-        for level, student, teacher, scale in zip(pair.levels, pair.student, pair.teacher, pair.spatial_scales):
-            if boxes is None:
+        all_boxes = torch.cat(rois) if rois else None
+        per_level_boxes = (
+            _assign_rois_to_levels(
+                all_boxes,
+                pair.levels,
+                assignment=assignment,
+                canonical_scale=canonical_scale,
+            )
+            if all_boxes is not None
+            else (None,) * count
+        )
+        for level, student, teacher, scale, level_boxes in zip(
+            pair.levels, pair.student, pair.teacher, pair.spatial_scales, per_level_boxes
+        ):
+            level_count = 0 if level_boxes is None else int(level_boxes.shape[0])
+            metrics[f"color_objects_{level}"] = level_count
+            if level_count == 0:
                 loss = _zero_with_grad(student)
+                actives.append(False)
             else:
                 student_rois = roi_align(
-                    student, boxes, output_size=7, spatial_scale=scale, sampling_ratio=-1, aligned=True,
+                    student, level_boxes, output_size=grid_size, spatial_scale=scale,
+                    sampling_ratio=-1, aligned=True,
                 )
                 with torch.no_grad():
                     teacher_rois = roi_align(
-                        teacher.detach(), boxes, output_size=7, spatial_scale=scale, sampling_ratio=-1, aligned=True,
+                        teacher.detach(), level_boxes, output_size=grid_size, spatial_scale=scale,
+                        sampling_ratio=-1, aligned=True,
                     )
-                    teacher_vectors = F.normalize(teacher_rois.mean(dim=(-2, -1)), dim=1, eps=1e-6)
-                student_vectors = F.normalize(student_rois.mean(dim=(-2, -1)), dim=1, eps=1e-6)
-                loss = F.l1_loss(student_vectors, teacher_vectors)
+                    teacher_norm = F.normalize(teacher_rois, dim=1, eps=1e-6)
+                student_norm = F.normalize(student_rois, dim=1, eps=1e-6)
+                if metric == "cosine":
+                    loss = (1.0 - (student_norm * teacher_norm).sum(dim=1)).mean()
+                else:
+                    loss = F.l1_loss(student_norm, teacher_norm)
+                actives.append(True)
             losses.append(loss)
             metrics[f"color_loss_{level}"] = loss.detach()
-        weight_sum = sum(level_weights)
-        total = sum(loss * (weight / weight_sum) for loss, weight in zip(losses, level_weights))
+        active_weight_sum = sum(
+            weight for weight, active in zip(level_weights, actives) if active
+        )
+        if active_weight_sum > 0:
+            total = sum(
+                loss * (weight / active_weight_sum) if active else loss
+                for loss, weight, active in zip(losses, level_weights, actives)
+            )
+        else:
+            total = _zero_with_grad(*pair.student)
         return CriterionResult({"loss_color_consistency": total}, metrics)
 
     @staticmethod

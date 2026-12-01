@@ -172,6 +172,10 @@ def build_default_settings(project_root=None):
         "feature_consistency_stage5_scale": defaults.loss.feature_consistency_stage5_scale,
         "color_consistency_levels": defaults.loss.color_consistency_levels,
         "color_consistency_level_weights": defaults.loss.color_consistency_level_weights,
+        "color_consistency_assignment": defaults.loss.color_consistency_assignment,
+        "color_consistency_canonical_scale": defaults.loss.color_consistency_canonical_scale,
+        "color_consistency_grid_size": defaults.loss.color_consistency_grid_size,
+        "color_consistency_metric": defaults.loss.color_consistency_metric,
         "bridge_ir_real_rgb_weights": defaults.gan_bridge.ir_real_rgb_teacher_weights,
         "center_sampling_radius": defaults.model.center_sampling_radius,
         "sup_box_loss_type": defaults.loss.sup_box_loss_type,
@@ -293,7 +297,7 @@ def build_notebook(project_root, output_path=None):
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/dual-teacher-small-object-kd`.
+        Branch: `feat/gan-bridge-full-upgrades`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
           Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
@@ -301,8 +305,8 @@ def build_notebook(project_root, output_path=None):
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
         - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
-        - **P3-P5 Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
-          `intermediate → T_rgb(rgb)` (`weight=3.0`) and `ir_gan → T_rgb(rgb)` (`weight=1.5`); teachers remain frozen EMA.
+        - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
+          canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
         - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.

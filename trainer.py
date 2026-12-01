@@ -185,6 +185,10 @@ class CurriculumDomainAdaptationTrainer:
                 weight=plan.feature_consistency_weight,
                 levels=self.config.loss.color_consistency_levels,
                 level_weights=self.config.loss.color_consistency_level_weights,
+                assignment=self.config.loss.color_consistency_assignment,
+                canonical_scale=self.config.loss.color_consistency_canonical_scale,
+                grid_size=self.config.loss.color_consistency_grid_size,
+                metric=self.config.loss.color_consistency_metric,
             )
         rgb_reference_output = None
 

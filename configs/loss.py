@@ -23,11 +23,15 @@ class LossConfig:
     weight_deltas: float = 1.0
     weight_quality: float = 1.0
     weight_uhl: float = 1.0
-    color_consistency_weight: float = 3.0
-    gan_feature_consistency_weight: float = 1.5
+    color_consistency_weight: float = 0.5
+    gan_feature_consistency_weight: float = 0.25
     feature_consistency_stage5_scale: float = 0.5
     color_consistency_levels: Tuple[str, ...] = ("p3", "p4", "p5")
     color_consistency_level_weights: Tuple[float, ...] = (1.0, 1.0, 1.0)
+    color_consistency_assignment: str = "fpn_canonical"
+    color_consistency_canonical_scale: float = 112.0
+    color_consistency_grid_size: int = 3
+    color_consistency_metric: str = "cosine"
 
     # Phase 1: Pure Supervised Warmup (RGB + GT)
     p1_sup_weight: float = 1.0
@@ -73,6 +77,22 @@ class LossConfig:
             raise ValueError("color consistency level weights must match levels and have a finite positive sum")
         if not math.isfinite(sum(weights)):
             raise ValueError("color consistency level weight sum must be finite")
+        if self.color_consistency_assignment not in {"fpn_canonical", "all"}:
+            raise ValueError("color_consistency_assignment must be 'fpn_canonical' or 'all'")
+        if (
+            isinstance(self.color_consistency_canonical_scale, bool)
+            or not math.isfinite(self.color_consistency_canonical_scale)
+            or self.color_consistency_canonical_scale <= 0
+        ):
+            raise ValueError("color_consistency_canonical_scale must be finite and positive")
+        if (
+            isinstance(self.color_consistency_grid_size, bool)
+            or not isinstance(self.color_consistency_grid_size, int)
+            or self.color_consistency_grid_size < 1
+        ):
+            raise ValueError("color_consistency_grid_size must be a positive integer")
+        if self.color_consistency_metric not in {"cosine", "l1"}:
+            raise ValueError("color_consistency_metric must be 'cosine' or 'l1'")
 
     def get_phase_weights(self, phase: Phase) -> Tuple[float, float]:
         """Helper to retrieve (supervised_weight, distillation_weight) for a given phase."""

@@ -116,6 +116,13 @@ class KaggleNotebookTests(unittest.TestCase):
         )
         self.assertEqual(SETTINGS["color_consistency_levels"], defaults.loss.color_consistency_levels)
         self.assertEqual(SETTINGS["color_consistency_level_weights"], defaults.loss.color_consistency_level_weights)
+        self.assertEqual(SETTINGS["color_consistency_assignment"], defaults.loss.color_consistency_assignment)
+        self.assertEqual(
+            SETTINGS["color_consistency_canonical_scale"],
+            defaults.loss.color_consistency_canonical_scale,
+        )
+        self.assertEqual(SETTINGS["color_consistency_grid_size"], defaults.loss.color_consistency_grid_size)
+        self.assertEqual(SETTINGS["color_consistency_metric"], defaults.loss.color_consistency_metric)
         self.assertEqual(
             SETTINGS["bridge_ir_real_rgb_weights"],
             defaults.gan_bridge.ir_real_rgb_teacher_weights,
@@ -198,9 +205,13 @@ assert cfg.gan_bridge.saga_teacher_alphas == (1.0, 1.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
 assert cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.4, 0.3)
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
-assert cfg.loss.color_consistency_weight == 3.0
-assert cfg.loss.gan_feature_consistency_weight == 1.5
+assert cfg.loss.color_consistency_weight == 0.5
+assert cfg.loss.gan_feature_consistency_weight == 0.25
 assert cfg.loss.feature_consistency_stage5_scale == 0.5
+assert cfg.loss.color_consistency_assignment == "fpn_canonical"
+assert cfg.loss.color_consistency_canonical_scale == 112.0
+assert cfg.loss.color_consistency_grid_size == 3
+assert cfg.loss.color_consistency_metric == "cosine"
 assert cfg.model.center_sampling_radius == 1.5
 assert cfg.loss.sup_box_loss_type == "giou"
 assert cfg.distill.class_balance_min_share == 0.15
@@ -331,6 +342,10 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "feature_consistency_stage5_scale": 0.75,
             "color_consistency_levels": ("p3", "p4"),
             "color_consistency_level_weights": (2.0, 1.0),
+            "color_consistency_assignment": "all",
+            "color_consistency_canonical_scale": 128.0,
+            "color_consistency_grid_size": 1,
+            "color_consistency_metric": "l1",
             "center_sampling_radius": 2.0,
             "sup_box_loss_type": "iou",
             "kd_class_balance_share": 0.1,
@@ -365,6 +380,10 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.feature_consistency_stage5_scale, 0.75)
         self.assertEqual(cfg.loss.color_consistency_levels, ("p3", "p4"))
         self.assertEqual(cfg.loss.color_consistency_level_weights, (2.0, 1.0))
+        self.assertEqual(cfg.loss.color_consistency_assignment, "all")
+        self.assertEqual(cfg.loss.color_consistency_canonical_scale, 128.0)
+        self.assertEqual(cfg.loss.color_consistency_grid_size, 1)
+        self.assertEqual(cfg.loss.color_consistency_metric, "l1")
         self.assertEqual(cfg.model.center_sampling_radius, 2.0)
         self.assertEqual(cfg.loss.sup_box_loss_type, "iou")
         self.assertEqual(cfg.distill.class_balance_min_share, 0.1)
