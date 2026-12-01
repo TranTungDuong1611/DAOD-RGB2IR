@@ -134,15 +134,59 @@ def _cat_or_none(tensors: Sequence[Tensor]) -> Optional[Tensor]:
 
 @torch.no_grad()
 def _select_distillation_rows(teacher_prob, teacher_quality_prob, settings):
-    """Share the exact batch-global HM/top-k rule between KD and evaluation."""
-    hm = teacher_prob.max(dim=1).values.pow(settings.hm_alpha)
+    """Share the exact batch-global / class-balanced HM/top-k rule between KD and evaluation."""
+    max_prob, pred_class = teacher_prob.max(dim=1)
+    hm = max_prob.pow(settings.hm_alpha)
     hm = hm * teacher_quality_prob.pow(settings.hm_beta)
-    total_rows = teacher_prob.shape[0]
+    total_rows, num_classes = teacher_prob.shape
+    if total_rows == 0:
+        return torch.zeros(0, dtype=torch.bool, device=teacher_prob.device), hm
     count = min(total_rows, max(1, int(math.ceil(total_rows * settings.top_ratio))))
-    top_indices = hm.topk(count, dim=0).indices
-    top_mask = torch.zeros(total_rows, dtype=torch.bool, device=teacher_prob.device)
-    top_mask[top_indices] = True
-    return top_mask & (hm >= settings.min_hm), hm
+
+    if settings.class_min_hm_scales is not None:
+        if len(settings.class_min_hm_scales) != num_classes:
+            raise ValueError(
+                f"class_min_hm_scales length ({len(settings.class_min_hm_scales)}) "
+                f"must match num_classes ({num_classes})"
+            )
+        scales = torch.tensor(
+            settings.class_min_hm_scales, dtype=hm.dtype, device=hm.device
+        )
+        row_min_hm = settings.min_hm * scales[pred_class]
+    else:
+        row_min_hm = settings.min_hm
+
+    eligible = hm >= row_min_hm
+    selected = torch.zeros(total_rows, dtype=torch.bool, device=hm.device)
+    min_share = float(settings.class_balance_min_share)
+
+    if min_share > 0.0 and num_classes > 1 and count >= num_classes:
+        per_class_quota = min(count // num_classes, max(1, int(count * min_share)))
+        for cls_idx in range(num_classes):
+            cls_indices = torch.nonzero(
+                eligible & (pred_class == cls_idx), as_tuple=False
+            ).squeeze(1)
+            if cls_indices.numel() == 0:
+                continue
+            take = min(per_class_quota, int(cls_indices.numel()))
+            if take == int(cls_indices.numel()):
+                selected[cls_indices] = True
+            else:
+                top_rel = hm[cls_indices].topk(take, dim=0).indices
+                selected[cls_indices[top_rel]] = True
+
+    remaining = count - int(selected.sum().item())
+    if remaining > 0:
+        rem_indices = torch.nonzero(eligible & (~selected), as_tuple=False).squeeze(1)
+        if rem_indices.numel() > 0:
+            take = min(remaining, int(rem_indices.numel()))
+            if take == int(rem_indices.numel()):
+                selected[rem_indices] = True
+            else:
+                top_rel = hm[rem_indices].topk(take, dim=0).indices
+                selected[rem_indices[top_rel]] = True
+
+    return selected, hm
 
 
 @torch.no_grad()
@@ -166,14 +210,18 @@ class DetectionLossCriterion(DetectorCriterion):
         gamma: float = FCOSModelConfig.vfl_gamma,
         weight_type: str = FCOSModelConfig.vfl_weight_type,
         kd_gamma: float = DistillConfig.kd_gamma,
+        sup_box_loss_type: str = "giou",
     ) -> None:
         super().__init__()
         if alpha < 0 or gamma < 0 or kd_gamma < 0:
             raise ValueError("loss exponents must be non-negative")
+        if sup_box_loss_type not in {"iou", "giou"}:
+            raise ValueError("sup_box_loss_type must be 'iou' or 'giou'")
         self.alpha = float(alpha)
         self.gamma = float(gamma)
         self.weight_type = weight_type
         self.kd_gamma = float(kd_gamma)
+        self.sup_box_loss_type = sup_box_loss_type
 
     def color_consistency(self, pair: ObjectFeaturePair, *, level_weights) -> CriterionResult:
         """Mean normalized object-feature L1 across the requested FPN levels.
@@ -287,7 +335,10 @@ class DetectionLossCriterion(DetectorCriterion):
         )
         loss_cls = cls_elementwise.sum() / denominator
         if num_foreground:
-            loss_box = _iou_loss_xyxy(
+            box_loss_fn = (
+                _giou_loss_xyxy if self.sup_box_loss_type == "giou" else _iou_loss_xyxy
+            )
+            loss_box = box_loss_fn(
                 boxes[foreground], box_targets[foreground]
             ).sum() / denominator
             loss_quality = F.binary_cross_entropy_with_logits(

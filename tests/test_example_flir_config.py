@@ -91,13 +91,13 @@ class EntrypointConfigTests(unittest.TestCase):
         )
         self.assertEqual(config.model.max_size, 1333)
 
-    def test_default_center_sampling_matches_d3t(self):
+    def test_default_center_sampling_uses_fcos_v2_radius(self):
         with mock.patch.object(
             sys, "argv", ["example_flir.py", "--data_root", "synthetic"]
         ):
             config = build_training_config(parse_args())
 
-        self.assertEqual(config.model.center_sampling_radius, 0.0)
+        self.assertEqual(config.model.center_sampling_radius, 1.5)
 
     def test_default_hm_settings_match_d3t(self):
         with mock.patch.object(

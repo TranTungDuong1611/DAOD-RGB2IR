@@ -30,6 +30,8 @@ class DistillationSettings:
     hm_alpha: float = DistillConfig.hm_alpha
     hm_beta: float = DistillConfig.hm_beta
     uncertainty_alpha: float = DistillConfig.un_regular_alpha
+    class_balance_min_share: float = 0.0
+    class_min_hm_scales: Optional[Tuple[float, ...]] = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.top_ratio) or not 0.0 < self.top_ratio <= 1.0:
@@ -47,6 +49,21 @@ class DistillationSettings:
             raise ValueError(
                 "HM exponents must be non-negative and uncertainty_alpha positive"
             )
+        if (
+            isinstance(self.class_balance_min_share, bool)
+            or not math.isfinite(self.class_balance_min_share)
+            or not 0.0 <= self.class_balance_min_share <= 1.0
+        ):
+            raise ValueError("class_balance_min_share must be finite and in [0, 1]")
+        if self.class_min_hm_scales is not None:
+            scales = tuple(self.class_min_hm_scales)
+            if not scales or any(
+                isinstance(s, bool) or not math.isfinite(s) or s <= 0.0 for s in scales
+            ):
+                raise ValueError("class_min_hm_scales must be non-empty positive finite values")
+            if self.class_balance_min_share * len(scales) > 1.0 + 1e-9:
+                raise ValueError("class_balance_min_share * num_classes must not exceed 1.0")
+            object.__setattr__(self, "class_min_hm_scales", tuple(float(s) for s in scales))
 
 
 @dataclass(frozen=True)
