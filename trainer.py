@@ -144,6 +144,11 @@ class CurriculumDomainAdaptationTrainer:
         use_feature_consistency = plan.feature_consistency_weight > 0 and callable(
             getattr(self.student.adapter, "prepare_color_consistency", None)
         )
+        use_privileged_kd = (
+            plan.privileged_rgb_distillation is not None
+            and plan.privileged_rgb_distill_weight > 0.0
+            and plan.distill_weight > 0.0
+        )
         rgb_reference_output = None
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
@@ -156,7 +161,7 @@ class CurriculumDomainAdaptationTrainer:
                 sample_ids=sample_ids,
                 resize_short_edge=resize_short_edge,
             )
-            if use_feature_consistency and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
+            if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
                 rgb_reference_output = teacher_output
             losses.distill(
                 self.student,
@@ -169,8 +174,9 @@ class CurriculumDomainAdaptationTrainer:
 
         # The reference is pure RGB from the same source geometry. When RGB
         # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse
-        # it; otherwise run a frozen reference pass for cross-domain alignment.
-        if use_feature_consistency:
+        # it; otherwise run one frozen reference pass and share it between
+        # privileged RGB KD and cross-domain feature consistency.
+        if use_feature_consistency or use_privileged_kd:
             if rgb_reference_output is None:
                 rgb_reference_output = fcos_models.forward_teacher(
                     self._teacher_for_name("rgb"),
@@ -178,18 +184,28 @@ class CurriculumDomainAdaptationTrainer:
                     sample_ids=sample_ids,
                     resize_short_edge=resize_short_edge,
                 )
-            losses.color_consistency(
-                self.student,
-                student_output,
-                rgb_reference_output,
-                weight=plan.feature_consistency_weight,
-                levels=self.config.loss.color_consistency_levels,
-                level_weights=self.config.loss.color_consistency_level_weights,
-                assignment=self.config.loss.color_consistency_assignment,
-                canonical_scale=self.config.loss.color_consistency_canonical_scale,
-                grid_size=self.config.loss.color_consistency_grid_size,
-                metric=self.config.loss.color_consistency_metric,
-            )
+            if use_privileged_kd:
+                losses.distill(
+                    self.student,
+                    student_output,
+                    rgb_reference_output,
+                    plan.privileged_rgb_distillation,
+                    teacher_name="rgb_priv",
+                    phase_weight=plan.distill_weight * plan.privileged_rgb_distill_weight,
+                )
+            if use_feature_consistency:
+                losses.color_consistency(
+                    self.student,
+                    student_output,
+                    rgb_reference_output,
+                    weight=plan.feature_consistency_weight,
+                    levels=self.config.loss.color_consistency_levels,
+                    level_weights=self.config.loss.color_consistency_level_weights,
+                    assignment=self.config.loss.color_consistency_assignment,
+                    canonical_scale=self.config.loss.color_consistency_canonical_scale,
+                    grid_size=self.config.loss.color_consistency_grid_size,
+                    metric=self.config.loss.color_consistency_metric,
+                )
         rgb_reference_output = None
 
         # Preserve the existing optimizer eligibility rule, including a scalar

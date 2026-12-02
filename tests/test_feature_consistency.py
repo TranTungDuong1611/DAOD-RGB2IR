@@ -397,11 +397,14 @@ def test_stage2_intermediate_reuses_single_rgb_teacher_forward_for_kd_and_featur
     trainer, rgb_images, _ = _make_real_fcos_bridge_trainer("saga", stage_idx=1)
     with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
         logs = trainer.train_one_iteration()
-    # Stage 2 intermediate: T_rgb sees pure RGB once -> reused for both KD and feature consistency.
+    # Stage 2 intermediate: T_rgb sees pure RGB once -> reused for both KD and feature consistency (no rgb_priv).
     assert fwd.call_count == 1
     assert fwd.call_args.args[0] is trainer.rgb_teacher
     torch.testing.assert_close(fwd.call_args.args[1], rgb_images)
     assert logs["ema_target"] == "rgb"
+    assert logs["teacher_names"] == "rgb"
+    assert "loss_kd_cls_rgb" in logs
+    assert "loss_kd_cls_rgb_priv" not in logs
     assert logs["feature_consistency_weight"] == 0.5
     assert logs["loss_color_consistency"] > 0.0
     # Box [4,4,22,24] resized 2x -> [8,8,44,48] (sqrt(w*h)~38 < 112) -> routed only to P3.
@@ -414,17 +417,20 @@ def test_stage2_intermediate_reuses_single_rgb_teacher_forward_for_kd_and_featur
 
 
 def test_stage2_and_stage3_ir_gan_aligns_student_to_frozen_rgb_teacher_and_updates_ir_ema():
-    for stage_idx in (1, 2):
+    for stage_idx, expected_priv_w in ((1, 0.4), (2, 0.3)):
         torch.manual_seed(13 + stage_idx)
         trainer, rgb_images, _ = _make_real_fcos_bridge_trainer("ir_gan", stage_idx=stage_idx)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
             logs = trainer.train_one_iteration()
-        # First forward: T_ir on ir_gan for KD. Second forward: T_rgb on pure RGB for feature consistency.
+        # First forward: T_ir on ir_gan for KD. Second forward: T_rgb on pure RGB shared by rgb_priv KD and FC (0 extra forwards).
         assert fwd.call_count == 2
         assert fwd.call_args_list[0].args[0] is trainer.ir_teacher
         assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
         torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
         assert logs["ema_target"] == "ir"
+        assert logs["teacher_names"] == "ir,rgb_priv"
+        assert logs["privileged_rgb_weight"] == pytest.approx(expected_priv_w)
+        assert "loss_kd_cls_ir" in logs and "loss_kd_cls_rgb_priv" in logs
         assert logs["feature_consistency_weight"] == 0.25
         assert logs["loss_color_consistency"] > 0.0
         assert logs["color_objects_p3"] == 1
@@ -440,6 +446,7 @@ def test_stage3_intermediate_uses_ir_teacher_for_kd_and_rgb_teacher_for_feature_
     trainer, rgb_images, _ = _make_real_fcos_bridge_trainer("saga", stage_idx=2)
     with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
         logs = trainer.train_one_iteration()
+    # Exactly 2 teacher forwards: T_ir on inter, T_rgb once on pure RGB shared for rgb_priv KD + FC.
     assert fwd.call_count == 2
     assert fwd.call_args_list[0].args[0] is trainer.ir_teacher
     assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
@@ -449,12 +456,15 @@ def test_stage3_intermediate_uses_ir_teacher_for_kd_and_rgb_teacher_for_feature_
     torch.testing.assert_close(ir_teacher_in[:, 0], ir_teacher_in[:, 1])
     torch.testing.assert_close(ir_teacher_in[:, 0], ir_teacher_in[:, 2])
     assert logs["ema_target"] == "ir"
+    assert logs["teacher_names"] == "ir,rgb_priv"
+    assert logs["privileged_rgb_weight"] == pytest.approx(0.4)
+    assert "loss_kd_cls_ir" in logs and "loss_kd_cls_rgb_priv" in logs
     assert logs["feature_consistency_weight"] == 0.5
     assert logs["loss_color_consistency"] > 0.0
 
 
 def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full_scale():
-    # Default scale=0.5: saga=0.25, ir_gan=0.125, ir_real=0.0.
+    # Default scale=0.5: saga=0.25, ir_gan=0.125, ir_real=0.0; rgb_teacher forward shared with rgb_priv KD.
     for domain, expected_weight in (("saga", 0.25), ("ir_gan", 0.125)):
         trainer, rgb_images, _ = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.5)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
@@ -464,10 +474,11 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
         torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
         assert logs["feature_consistency_weight"] == expected_weight
         assert logs["loss_color_consistency"] > 0.0
+        assert "loss_kd_cls_rgb_priv" in logs
 
-    # Zero scale disables FC in Stage 5 across all domains.
+    # Zero scale disables FC in Stage 5 across all domains, while decoupled privileged RGB KD still works.
     for domain in ("saga", "ir_gan", "ir_real"):
-        trainer, _, ir_images = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.0)
+        trainer, rgb_images, ir_images = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.0)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
             logs = trainer.train_one_iteration()
         if domain == "ir_real":
@@ -484,10 +495,30 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
             assert all(p.grad is None for p in trainer.rgb_teacher.parameters())
             assert all(p.grad is None for p in trainer.ir_teacher.parameters())
         else:
-            assert fwd.call_count == 1
-            assert fwd.call_args.args[0] is trainer.ir_teacher
+            # FC is off, but privileged RGB KD remains active on pure RGB reference images.
+            assert fwd.call_count == 2
+            assert fwd.call_args_list[0].args[0] is trainer.ir_teacher
+            assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
+            torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
+            assert "loss_kd_cls_rgb_priv" in logs
         assert logs["feature_consistency_weight"] == 0.0
         assert "loss_color_consistency" not in logs
+
+    # Disabling both FC (stage5_scale=0.0) and privileged RGB KD leaves only a single ir_teacher forward.
+    for domain in ("saga", "ir_gan"):
+        trainer_no_priv, _, _ = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.0)
+        trainer_no_priv.config.gan_bridge = GANBridgeConfig(
+            checkpoint="fixture.pth",
+            inter_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
+            ir_gan_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
+        )
+        with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
+            logs_no_priv = trainer_no_priv.train_one_iteration()
+        assert fwd.call_count == 1
+        assert fwd.call_args.args[0] is trainer_no_priv.ir_teacher
+        assert logs_no_priv["teacher_names"] == "ir"
+        assert "loss_kd_cls_rgb_priv" not in logs_no_priv
+        assert "loss_color_consistency" not in logs_no_priv
 
     # Disabling ir_real RGB teacher weights returns ir_real to single-teacher (ir_teacher only).
     trainer_single, _, _ = _make_real_fcos_bridge_trainer("ir_real", stage_idx=4, stage5_scale=0.0)

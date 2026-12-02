@@ -594,6 +594,131 @@ class BridgeTrainingTests(unittest.TestCase):
         self.assertNotIn("loss_kd_cls_rgb", logs)
         self.assertAlmostEqual(logs["total_loss"], 4.0 * 1.0, places=5)
 
+    def test_privileged_rgb_weights_validation_and_cli(self):
+        from example_flir import build_training_config, parse_args
+
+        for field in ("inter_privileged_rgb_weights", "ir_gan_privileged_rgb_weights"):
+            for bad in (
+                (0.0, 0.0, 0.4, 0.3),
+                (0.0, 0.0, -0.1, 0.3, 0.2),
+                (0.0, 0.0, 1.0, 0.3, 0.2),
+                (0.0, 0.0, 1.2, 0.3, 0.2),
+                (0.0, 0.0, float("nan"), 0.3, 0.2),
+                (0.0, 0.0, float("inf"), 0.3, 0.2),
+                (0.0, 0.0, True, 0.3, 0.2),
+            ):
+                with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
+                    configs.GANBridgeConfig(**{field: bad})
+
+        argv = [
+            "--data_root", "synthetic", "--workflow", "gan_bridge", "--gan-weights", "G_A.pth",
+            "--bridge-inter-privileged-rgb-weights", "0", "0", "0.35", "0.25", "0.15",
+            "--bridge-ir-gan-privileged-rgb-weights", "0", "0.3", "0.2", "0.1", "0.05",
+        ]
+        cfg = build_training_config(parse_args(argv))
+        self.assertEqual(cfg.gan_bridge.inter_privileged_rgb_weights, (0.0, 0.0, 0.35, 0.25, 0.15))
+        self.assertEqual(cfg.gan_bridge.ir_gan_privileged_rgb_weights, (0.0, 0.3, 0.2, 0.1, 0.05))
+
+    def test_privileged_rgb_kd_exact_convex_loss_and_ir_only_ema(self):
+        # Verify exact convex loss on saga (Stages 3..5) and ir_gan (Stages 2..5),
+        # rgb_priv uses RGB thresholds on pure RGB reference images, and ONLY ir_teacher receives EMA.
+        cases = (
+            ("saga", 2, 0.4, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
+            ("saga", 3, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
+            ("saga", 4, 0.2, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+            ("ir_gan", 1, 0.4, 1.0, 0.7, (0.005, 0.50), (0.020, 0.35)),
+            ("ir_gan", 2, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
+            ("ir_gan", 3, 0.2, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
+            ("ir_gan", 4, 0.1, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+        )
+        for domain, stage_idx, expected_priv_w, sup_w, distill_w, ir_thresh, rgb_thresh in cases:
+            with self.subTest(domain=domain, stage=stage_idx + 1, priv_w=expected_priv_w):
+                row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
+                cfg = bridge_config(
+                    total_iters=10,
+                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                    ema=configs.EMAConfig(alpha=0.5, start_steps=2),
+                )
+                trainer = make_trainer(cfg)
+                target_step = stage_idx * 2
+                for step in range(target_step):
+                    trainer.scheduler.get_next_domain(step)
+                trainer.global_step = target_step
+                trainer.initialized_teachers = {"rgb", "ir"}
+                trainer.ema_updates = {"rgb": 5, "ir": 7}
+                with torch.no_grad():
+                    trainer.student.adapter.weight.fill_(1.0)
+                    trainer.ir_teacher.adapter.weight.fill_(2.0)
+                    trainer.rgb_teacher.adapter.weight.fill_(5.0)
+                rgb_before = trainer.rgb_teacher.adapter.weight.detach().clone()
+                ir_before = trainer.ir_teacher.adapter.weight.detach().clone()
+
+                recorded_settings = []
+                original_distill = trainer.student.distill_from_outputs
+
+                def spy_distill(student_out, teacher_out, settings):
+                    recorded_settings.append((settings.top_ratio, settings.min_hm))
+                    return original_distill(student_out, teacher_out, settings)
+
+                with (
+                    mock.patch.object(trainer.student, "raw", wraps=trainer.student.raw) as spy_raw,
+                    mock.patch.object(trainer.student, "distill_from_outputs", side_effect=spy_distill),
+                ):
+                    logs = trainer.train_one_iteration()
+
+                self.assertEqual(spy_raw.call_count, 1)
+                self.assertEqual(recorded_settings, [ir_thresh, rgb_thresh])
+                self.assertEqual(logs["domain"], domain)
+                self.assertEqual(logs["teacher_names"], "ir,rgb_priv")
+                self.assertAlmostEqual(logs["privileged_rgb_weight"], expected_priv_w, places=6)
+                self.assertEqual(logs["ema_target"], "ir")
+                self.assertIn("loss_kd_cls_ir", logs)
+                self.assertIn("loss_kd_cls_rgb_priv", logs)
+                # Stub losses: sup_cls = (1 - 0)^2 = 1.0, kd_cls_ir = (1 - 2)^2 = 1.0, kd_cls_rgb_priv = (1 - 5)^2 = 16.0.
+                expected_sup_term = sup_w * 1.0
+                expected_ir_term = distill_w * 4.0 * (1.0 - expected_priv_w) * 1.0
+                expected_priv_term = distill_w * 4.0 * expected_priv_w * 16.0
+                self.assertAlmostEqual(logs["sup_loss_cls"], expected_sup_term, places=5)
+                self.assertAlmostEqual(logs["loss_kd_cls_ir"], expected_ir_term, places=5)
+                self.assertAlmostEqual(logs["loss_kd_cls_rgb_priv"], expected_priv_term, places=5)
+                self.assertAlmostEqual(
+                    logs["total_loss"],
+                    expected_sup_term + expected_ir_term + expected_priv_term,
+                    places=5,
+                )
+                # Strictly IR teacher EMA only: rgb_teacher stays frozen and untouched.
+                self.assertTrue(torch.equal(trainer.rgb_teacher.adapter.weight, rgb_before))
+                self.assertFalse(torch.equal(trainer.ir_teacher.adapter.weight, ir_before))
+                self.assertEqual(trainer.ema_updates, {"rgb": 5, "ir": 8})
+                self.assertIsNone(trainer.rgb_teacher.adapter.weight.grad)
+                self.assertIsNone(trainer.ir_teacher.adapter.weight.grad)
+
+    def test_privileged_rgb_kd_can_be_disabled_independently_per_domain(self):
+        # Disable ir_gan privileged weights while keeping inter enabled.
+        for domain, should_enable in (("saga", True), ("ir_gan", False)):
+            with self.subTest(domain=domain):
+                row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
+                cfg = bridge_config(
+                    total_iters=10,
+                    gan_bridge=configs.GANBridgeConfig(
+                        checkpoint="fixture.pth",
+                        ir_gan_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
+                    ),
+                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                )
+                trainer = make_trainer(cfg)
+                for step in range(4):
+                    trainer.scheduler.get_next_domain(step)
+                trainer.global_step = 4
+                trainer.initialized_teachers = {"rgb", "ir"}
+                logs = trainer.train_one_iteration()
+                if should_enable:
+                    self.assertEqual(logs["teacher_names"], "ir,rgb_priv")
+                    self.assertIn("loss_kd_cls_rgb_priv", logs)
+                else:
+                    self.assertEqual(logs["teacher_names"], "ir")
+                    self.assertNotIn("loss_kd_cls_rgb_priv", logs)
+
 
 if __name__ == "__main__":
     unittest.main()

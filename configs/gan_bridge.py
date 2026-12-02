@@ -63,6 +63,8 @@ class GANBridgeConfig:
     saga_teacher_alphas: Tuple[float, ...] = (1.0, 1.0, 0.0, 0.0, 0.0)
     saga_teachers: Tuple[str, ...] = ("none", "rgb", "ir", "ir", "ir")
     ir_real_rgb_teacher_weights: Tuple[float, ...] = (0.0, 0.0, 0.5, 0.4, 0.3)
+    inter_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.0, 0.4, 0.3, 0.2)
+    ir_gan_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.4, 0.3, 0.2, 0.1)
 
     def __post_init__(self):
         if (not isinstance(self.source_sup_weight, Real)
@@ -81,14 +83,19 @@ class GANBridgeConfig:
         if (len(self.saga_teachers) != 5 or self.saga_teachers[0] != "none"
                 or any(name not in {"rgb", "ir"} for name in self.saga_teachers[1:])):
             raise ValueError("saga_teachers requires 'none' for warmup and four RGB/IR teacher names")
-        rgb_weights = tuple(self.ir_real_rgb_teacher_weights)
-        if len(rgb_weights) != 5 or any(
-            not isinstance(v, Real) or isinstance(v, bool)
-            or not math.isfinite(v) or not 0.0 <= v < 1.0
-            for v in rgb_weights
+        for name in (
+            "ir_real_rgb_teacher_weights",
+            "inter_privileged_rgb_weights",
+            "ir_gan_privileged_rgb_weights",
         ):
-            raise ValueError("ir_real_rgb_teacher_weights requires five finite values in [0, 1)")
-        self.ir_real_rgb_teacher_weights = tuple(float(v) for v in rgb_weights)
+            rgb_weights = tuple(getattr(self, name))
+            if len(rgb_weights) != 5 or any(
+                not isinstance(v, Real) or isinstance(v, bool)
+                or not math.isfinite(v) or not 0.0 <= v < 1.0
+                for v in rgb_weights
+            ):
+                raise ValueError(f"{name} requires five finite values in [0, 1)")
+            setattr(self, name, tuple(float(v) for v in rgb_weights))
 
 
 __all__ = ['BridgeScheduleConfig', 'GANBridgeConfig']

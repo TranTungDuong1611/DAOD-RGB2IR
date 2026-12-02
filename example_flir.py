@@ -94,6 +94,8 @@ def build_training_config(args) -> TrainingConfig:
             saga_teacher_alphas=tuple(args.bridge_saga_teacher_alphas),
             saga_teachers=tuple(args.bridge_saga_teachers),
             ir_real_rgb_teacher_weights=tuple(args.bridge_ir_real_rgb_weights),
+            inter_privileged_rgb_weights=tuple(args.bridge_inter_privileged_rgb_weights),
+            ir_gan_privileged_rgb_weights=tuple(args.bridge_ir_gan_privileged_rgb_weights),
         ),
         optimizer=OptimizerConfig(
             base_lr=args.lr,
@@ -370,6 +372,16 @@ def parse_args(argv=None):
         "--bridge-ir-real-rgb-weights", type=float, nargs=5,
         default=defaults.gan_bridge.ir_real_rgb_teacher_weights,
         help="RGB teacher KD weight share on unlabeled ir_real per stage (0 disables; IR gets 1-w)",
+    )
+    parser.add_argument(
+        "--bridge-inter-privileged-rgb-weights", type=float, nargs=5,
+        default=defaults.gan_bridge.inter_privileged_rgb_weights,
+        help="Privileged RGB teacher KD convex share on intermediate views per stage (0 disables; IR gets 1-w)",
+    )
+    parser.add_argument(
+        "--bridge-ir-gan-privileged-rgb-weights", type=float, nargs=5,
+        default=defaults.gan_bridge.ir_gan_privileged_rgb_weights,
+        help="Privileged RGB teacher KD convex share on ir_gan views per stage (0 disables; IR gets 1-w)",
     )
     parser.add_argument(
         "--phase4-rgb-ratio", type=float, default=defaults.curriculum.phase4_rgb_sampling_ratio,

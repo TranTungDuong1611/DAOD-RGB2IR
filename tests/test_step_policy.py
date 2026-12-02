@@ -79,6 +79,14 @@ def test_bridge_resolves_each_domain_at_each_adaptation_stage(stage, domain):
         if domain == "ir_real" and config.gan_bridge.ir_real_rgb_teacher_weights[stage] > 0.0
         else (teacher,)
     )
+    expected_priv_w = 0.0
+    if expected_teachers == ("ir",) and domain in {"saga", "ir_gan"}:
+        schedule = (
+            config.gan_bridge.inter_privileged_rgb_weights
+            if domain == "saga"
+            else config.gan_bridge.ir_gan_privileged_rgb_weights
+        )
+        expected_priv_w = schedule[stage]
     assert plan.step_name == f"bridge_{domain}"
     assert plan.source_domain == ("ir" if domain == "ir_real" else "rgb")
     assert plan.appearance_domain == domain
@@ -88,8 +96,16 @@ def test_bridge_resolves_each_domain_at_each_adaptation_stage(stage, domain):
     if expected_teachers == ("ir", "rgb"):
         rgb_w = config.gan_bridge.ir_real_rgb_teacher_weights[stage]
         assert plan.teacher_distill_weights == pytest.approx((1.0 - rgb_w, rgb_w))
+        assert plan.privileged_rgb_distill_weight == 0.0
+        assert plan.privileged_rgb_distillation is None
+    elif expected_priv_w > 0.0:
+        assert plan.teacher_distill_weights == pytest.approx((1.0 - expected_priv_w,))
+        assert plan.privileged_rgb_distill_weight == pytest.approx(expected_priv_w)
+        assert plan.privileged_rgb_distillation is not None
     else:
         assert plan.teacher_distill_weights == (1.0,)
+        assert plan.privileged_rgb_distill_weight == 0.0
+        assert plan.privileged_rgb_distillation is None
     assert scheduler.state_dict()["next_step"] == stage * 2 + 1
     if domain == "saga":
         assert plan.student_alpha == (1, 0, 0, 0, 0)[stage]
@@ -114,10 +130,19 @@ def test_bridge_resolves_each_domain_at_each_adaptation_stage(stage, domain):
     for name, settings in plan.distillation:
         threshold_domain = "ir" if domain == "ir_real" else name
         assert (settings.top_ratio, settings.min_hm) == expected_thresholds[threshold_domain][stage - 1]
+    if expected_priv_w > 0.0:
+        assert (
+            plan.privileged_rgb_distillation.top_ratio,
+            plan.privileged_rgb_distillation.min_hm,
+        ) == expected_thresholds["rgb"][stage - 1]
     metadata = plan.log_metadata(did_step=True, ema_initialized=True)
+    expected_meta_teachers = (
+        (*expected_teachers, "rgb_priv") if expected_priv_w > 0.0 else expected_teachers
+    )
     assert metadata["domain_ratio"] == ratio
     assert metadata["bridge_stage"] == stage + 1
-    assert metadata["teacher_names"] == ",".join(expected_teachers)
+    assert metadata["teacher_names"] == ",".join(expected_meta_teachers)
+    assert metadata["privileged_rgb_weight"] == pytest.approx(expected_priv_w)
     assert metadata["ema_target"] == teacher
     assert metadata["supervised_weight"] == (plan.supervised_weight if plan.use_gt else 0)
     assert plan.log_metadata(did_step=False, ema_initialized=True)["ema_target"] == "none"
@@ -288,3 +313,82 @@ def test_bridge_ir_real_dual_teacher_weights_thresholds_disable_and_single_teach
     assert tuple(name for name, _ in plan_single.distillation) == ("ir",)
     assert plan_single.teacher_distill_weights == (1.0,)
     assert plan_single.ema_target == "ir"
+
+
+def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
+    # Stage 2 intermediate uses rgb_teacher(RGB) as primary teacher -> never double-distill
+    # even when a non-zero inter_privileged_rgb_weights[1] is supplied.
+    saga_ratios = ((1, 0, 0, 0),) + ((0, 1, 0, 0),) * 4
+    cfg_guard = TrainingConfig(
+        workflow="gan_bridge",
+        total_iters=10,
+        gan_bridge=GANBridgeConfig(
+            checkpoint="fixture.pth",
+            inter_privileged_rgb_weights=(0.0, 0.5, 0.4, 0.3, 0.2),
+        ),
+        bridge_schedule=BridgeScheduleConfig(phase_ratios=saga_ratios),
+    )
+    sched_s2 = BridgeDomainScheduler(cfg_guard.bridge_schedule, cfg_guard.total_iters)
+    for step in range(2):
+        sched_s2.get_next_domain(step)
+    plan_s2 = policy.resolve_step(cfg_guard, sched_s2, 2, ema_initialized=True)
+    assert tuple(name for name, _ in plan_s2.distillation) == ("rgb",)
+    assert plan_s2.teacher_distill_weights == (1.0,)
+    assert plan_s2.privileged_rgb_distill_weight == 0.0
+    assert plan_s2.privileged_rgb_distillation is None
+    assert plan_s2.ema_target == "rgb"
+
+    # Stages 3..5 inter & Stages 2..5 ir_gan apply convex split with RGB thresholds on rgb_priv
+    # and retain class-balanced KD settings on both branches.
+    expected_rgb_thresh = {1: (0.020, 0.35), 2: (0.040, 0.25), 3: (0.040, 0.25), 4: (0.060, 0.20)}
+    expected_ir_thresh = {1: (0.005, 0.50), 2: (0.015, 0.35), 3: (0.015, 0.35), 4: (0.030, 0.25)}
+    for domain, expected_weights in (
+        ("saga", {2: 0.4, 3: 0.3, 4: 0.2}),
+        ("ir_gan", {1: 0.4, 2: 0.3, 3: 0.2, 4: 0.1}),
+    ):
+        row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
+        cfg = TrainingConfig(
+            workflow="gan_bridge",
+            total_iters=10,
+            gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+            bridge_schedule=BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+        )
+        for stage, w_priv in expected_weights.items():
+            sched = BridgeDomainScheduler(cfg.bridge_schedule, cfg.total_iters)
+            for step in range(stage * 2):
+                sched.get_next_domain(step)
+            plan = policy.resolve_step(cfg, sched, stage * 2, ema_initialized=True)
+            assert tuple(name for name, _ in plan.distillation) == ("ir",)
+            assert plan.teacher_distill_weights == pytest.approx((1.0 - w_priv,))
+            assert plan.privileged_rgb_distill_weight == pytest.approx(w_priv)
+            assert plan.teacher_distill_weights[0] + plan.privileged_rgb_distill_weight == pytest.approx(1.0)
+            ir_settings = plan.distillation[0][1]
+            rgb_priv_settings = plan.privileged_rgb_distillation
+            assert (ir_settings.top_ratio, ir_settings.min_hm) == expected_ir_thresh[stage]
+            assert (rgb_priv_settings.top_ratio, rgb_priv_settings.min_hm) == expected_rgb_thresh[stage]
+            assert rgb_priv_settings.class_balance_min_share == 0.15
+            assert rgb_priv_settings.class_min_hm_scales == (0.9, 1.0, 0.75)
+            assert plan.ema_target == "ir"
+            meta = plan.log_metadata(did_step=True, ema_initialized=True)
+            assert meta["teacher_names"] == "ir,rgb_priv"
+            assert meta["privileged_rgb_weight"] == pytest.approx(w_priv)
+
+    # Zeroing privileged weights cleanly reverts to pure single-teacher IR KD.
+    disabled = TrainingConfig(
+        workflow="gan_bridge",
+        total_iters=10,
+        gan_bridge=GANBridgeConfig(
+            checkpoint="fixture.pth",
+            inter_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
+            ir_gan_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
+        ),
+        bridge_schedule=BridgeScheduleConfig(phase_ratios=saga_ratios),
+    )
+    sched_off = BridgeDomainScheduler(disabled.bridge_schedule, disabled.total_iters)
+    for step in range(6):
+        sched_off.get_next_domain(step)
+    plan_off = policy.resolve_step(disabled, sched_off, 6, ema_initialized=True)
+    assert plan_off.teacher_distill_weights == (1.0,)
+    assert plan_off.privileged_rgb_distill_weight == 0.0
+    assert plan_off.privileged_rgb_distillation is None
+    assert plan_off.log_metadata(did_step=True, ema_initialized=True)["teacher_names"] == "ir"

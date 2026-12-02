@@ -29,6 +29,8 @@ class StepPlan:
     domain_ratio: tuple[float, ...] | None = None
     feature_consistency_weight: float = 0.0
     teacher_distill_weights: tuple[float, ...] = ()
+    privileged_rgb_distillation: DistillationSettings | None = None
+    privileged_rgb_distill_weight: float = 0.0
 
     @property
     def color_consistency(self) -> bool:
@@ -54,20 +56,24 @@ class StepPlan:
             and self.ema_target is not None
             and self.ema_target in ready_teachers
         )
+        active_teacher_names = self.teacher_names
+        if self.privileged_rgb_distill_weight > 0.0 and self.privileged_rgb_distillation is not None:
+            active_teacher_names = (*active_teacher_names, "rgb_priv")
         metadata = {
             "domain": self.appearance_domain,
             "source_domain": self.source_domain,
             "bridge_stage": self.bridge_stage + 1,
             "domain_ratio": self.domain_ratio,
             "teacher_names": (
-                ",".join(self.teacher_names)
-                if ema_initialized and self.teacher_names
+                ",".join(active_teacher_names)
+                if ema_initialized and active_teacher_names
                 else "none"
             ),
             "ema_target": self.ema_target if ema_active else "none",
             "supervised_weight": self.supervised_weight if self.use_gt else 0.0,
             "distill_weight": self.distill_weight,
             "feature_consistency_weight": self.feature_consistency_weight,
+            "privileged_rgb_weight": self.privileged_rgb_distill_weight,
         }
         if self.appearance_domain == "saga":
             metadata["saga_student_alpha"] = self.student_alpha
@@ -192,6 +198,8 @@ def resolve_step(
 
     ready_after = ready_before | set(initialize_names)
     teachers_ready = bool(configured_names) and ready_after.issuperset(configured_names)
+    privileged_rgb_distillation = None
+    privileged_rgb_distill_weight = 0.0
     if config.workflow != "rgb_baseline" and teachers_ready and distill_weight > 0:
         # On unlabeled real IR images, both teachers use IR-domain KD thresholds
         # so rgb_teacher does not select noisy low-HM background rows.
@@ -206,6 +214,24 @@ def resolve_step(
         if use_ir_thresholds and teacher_names == ("ir", "rgb"):
             rgb_weight = float(config.gan_bridge.ir_real_rgb_teacher_weights[stage])
             teacher_distill_weights = (1.0 - rgb_weight, rgb_weight)
+        elif (
+            config.workflow == "gan_bridge"
+            and "rgb" in configured_names
+            and teacher_names == ("ir",)
+            and domain in {"saga", "ir_gan"}
+        ):
+            priv_schedule = (
+                config.gan_bridge.inter_privileged_rgb_weights
+                if domain == "saga"
+                else config.gan_bridge.ir_gan_privileged_rgb_weights
+            )
+            priv_weight = float(priv_schedule[stage])
+            if priv_weight > 0.0:
+                teacher_distill_weights = (1.0 - priv_weight,)
+                privileged_rgb_distillation = distillation_settings(config, "rgb", phase)
+                privileged_rgb_distill_weight = priv_weight
+            else:
+                teacher_distill_weights = (1.0,)
         else:
             teacher_distill_weights = (1.0,) * len(distillation)
     else:
@@ -253,4 +279,6 @@ def resolve_step(
         domain_ratio=domain_ratio,
         feature_consistency_weight=feature_consistency_weight,
         teacher_distill_weights=teacher_distill_weights,
+        privileged_rgb_distillation=privileged_rgb_distillation,
+        privileged_rgb_distill_weight=privileged_rgb_distill_weight,
     )
