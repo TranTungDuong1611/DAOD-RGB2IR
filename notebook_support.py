@@ -59,6 +59,8 @@ def make_training_args(settings):
         "bridge_saga_teacher_alphas": "--bridge-saga-teacher-alphas",
         "bridge_saga_teachers": "--bridge-saga-teachers",
         "bridge_ir_real_rgb_weights": "--bridge-ir-real-rgb-weights",
+        "bridge_inter_privileged_rgb_weights": "--bridge-inter-privileged-rgb-weights",
+        "bridge_ir_gan_privileged_rgb_weights": "--bridge-ir-gan-privileged-rgb-weights",
         "resume": "--resume",
         "lr": "--lr",
         "lr_decay_start_fraction": "--lr-decay-start-fraction",
@@ -273,6 +275,8 @@ def preflight(args, manifest=None):
         f"grid={config.loss.color_consistency_grid_size}, "
         f"metric={config.loss.color_consistency_metric}) "
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
+        f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
+        f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "
         f"small_obj=(center_r={config.model.center_sampling_radius:g}, "
         f"box={config.loss.sup_box_loss_type}, "
         f"kd_cb={config.distill.class_balance_min_share:g}, "

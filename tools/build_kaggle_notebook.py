@@ -152,7 +152,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_pure_inter_fc_10k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_10k",
         "total_iters": defaults.total_iters,
         "batch_size": defaults.loader.train.batch_size,
         "eval_batch_size": defaults.loader.eval.batch_size,
@@ -177,6 +177,8 @@ def build_default_settings(project_root=None):
         "color_consistency_grid_size": defaults.loss.color_consistency_grid_size,
         "color_consistency_metric": defaults.loss.color_consistency_metric,
         "bridge_ir_real_rgb_weights": defaults.gan_bridge.ir_real_rgb_teacher_weights,
+        "bridge_inter_privileged_rgb_weights": defaults.gan_bridge.inter_privileged_rgb_weights,
+        "bridge_ir_gan_privileged_rgb_weights": defaults.gan_bridge.ir_gan_privileged_rgb_weights,
         "center_sampling_radius": defaults.model.center_sampling_radius,
         "sup_box_loss_type": defaults.loss.sup_box_loss_type,
         "kd_class_balance_share": defaults.distill.class_balance_min_share,
@@ -207,6 +209,7 @@ def build_default_settings(project_root=None):
         "eval_pseudo_labels": defaults.pseudo_label_eval.enabled,
         "resume": None,
         "eval_checkpoint": None,
+        "eval_model_key": "all",
         "seed": 42,
     }
 
@@ -297,10 +300,11 @@ def build_notebook(project_root, output_path=None):
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/gan-bridge-full-upgrades`.
+        Branch: `feat/privileged-rgb-kd`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
           Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
+        - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
         - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
@@ -310,7 +314,7 @@ def build_notebook(project_root, output_path=None):
         - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
-        - **Training from scratch (`resume=None`), 10,000 iterations** (all hyperparameters match canonical codebase defaults).
+        - **Training from scratch (`resume=None`), 10,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),
         _cell('''
@@ -334,12 +338,15 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/gan-bridge-feature-consistency` with Kaggle FLIR and
-        F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including
-        auto-unpacked Kaggle checkpoint directories). `workers=0` is required for
-        in-memory embedded modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`);
-        you can raise `batch_size` to `8` on 24GB+ GPUs. Set `resume` to continue an
-        interrupted run, or keep `None` to train from scratch.
+        Defaults match `feat/privileged-rgb-kd` with Kaggle FLIR and F-LSeSim weights
+        (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
+        Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
+        modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
+        raise `batch_size` to `8` on 24GB+ GPUs. Adjust
+        `bridge_inter_privileged_rgb_weights` or `bridge_ir_gan_privileged_rgb_weights`
+        (e.g. set either to `(0.0, 0.0, 0.0, 0.0, 0.0)` to ablate). `eval_model_key="all"`
+        evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training.
+        Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
         _cell("SETTINGS = " + pprint.pformat(SETTINGS, sort_dicts=False, width=95) + "\n", "settings"),
         _cell('''
@@ -364,8 +371,10 @@ def build_notebook(project_root, output_path=None):
         ''', "train"),
         _cell('''
         ## Final IR COCO evaluation
-        Evaluates the saved `best_model.pth` (or `final_model.pth`) on the FLIR IR
-        validation set with official COCO AP/AP50/AP75 and per-class metrics.
+        Evaluates `student`, `ir_teacher`, and `rgb_teacher` (`eval_model_key="all"`)
+        on the FLIR IR validation set with official COCO AP/AP50/AP75 and per-class
+        metrics for `best_model.pth` (or `final_model.pth`) and, when present,
+        `best_ir_teacher.pth`.
         ''', "eval_intro", markdown=True),
         _cell('''
         import json
@@ -373,20 +382,55 @@ def build_notebook(project_root, output_path=None):
         import evaluate_coco
 
         notebook_support.release_training_memory()
+        eval_model_key = str(SETTINGS.get("eval_model_key", "all"))
         eval_checkpoint = notebook_support.select_checkpoint(
             SETTINGS["output_dir"], SETTINGS.get("eval_checkpoint")
         )
-        metrics_path = Path(SETTINGS["output_dir"]) / f"coco_ir_{eval_checkpoint.stem}.json"
+        metrics_path = (
+            Path(SETTINGS["output_dir"])
+            / f"coco_ir_{eval_checkpoint.stem}_{eval_model_key}.json"
+        )
         eval_args = evaluate_coco.parse_args([
-            "--checkpoint", str(eval_checkpoint), "--data-root", str(SETTINGS["data_root"]),
-            "--domain", "ir", "--batch-size", str(SETTINGS["eval_batch_size"]),
-            "--workers", str(SETTINGS["workers"]), "--device", SETTINGS["device"],
+            "--checkpoint", str(eval_checkpoint),
+            "--data-root", str(SETTINGS["data_root"]),
+            "--domain", "ir",
+            "--model-key", eval_model_key,
+            "--batch-size", str(SETTINGS["eval_batch_size"]),
+            "--workers", str(SETTINGS["workers"]),
+            "--device", SETTINGS["device"],
             "--output", str(metrics_path),
         ])
         coco_metrics = evaluate_coco.evaluate(eval_args)
-        print("Evaluated checkpoint:", eval_checkpoint)
+        print("Evaluated checkpoint:", eval_checkpoint, "| model_key:", eval_model_key)
         print("Metrics saved:", metrics_path)
         print(json.dumps(coco_metrics, indent=2))
+
+        best_ir_teacher_ckpt = Path(SETTINGS["output_dir"]) / "best_ir_teacher.pth"
+        if (
+            SETTINGS.get("eval_checkpoint") is None
+            and best_ir_teacher_ckpt.is_file()
+            and best_ir_teacher_ckpt.resolve() != eval_checkpoint.resolve()
+        ):
+            notebook_support.release_training_memory()
+            teacher_metrics_path = (
+                Path(SETTINGS["output_dir"])
+                / f"coco_ir_{best_ir_teacher_ckpt.stem}_{eval_model_key}.json"
+            )
+            teacher_eval_args = evaluate_coco.parse_args([
+                "--checkpoint", str(best_ir_teacher_ckpt),
+                "--data-root", str(SETTINGS["data_root"]),
+                "--domain", "ir",
+                "--model-key", eval_model_key,
+                "--batch-size", str(SETTINGS["eval_batch_size"]),
+                "--workers", str(SETTINGS["workers"]),
+                "--device", SETTINGS["device"],
+                "--output", str(teacher_metrics_path),
+            ])
+            best_ir_teacher_metrics = evaluate_coco.evaluate(teacher_eval_args)
+            print()
+            print("Evaluated checkpoint:", best_ir_teacher_ckpt, "| model_key:", eval_model_key)
+            print("Metrics saved:", teacher_metrics_path)
+            print(json.dumps(best_ir_teacher_metrics, indent=2))
         ''', "eval"),
     ])
     notebook = {
@@ -396,7 +440,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/gan-bridge-feature-consistency",
+            "flir_base_ref": "feat/privileged-rgb-kd",
         },
         "cells": cells,
     }
