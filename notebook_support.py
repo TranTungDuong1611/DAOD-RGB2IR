@@ -71,6 +71,8 @@ def make_training_args(settings):
         "min_sizes": "--min-sizes",
         "max_size": "--max_size",
         "center_sampling_radius": "--center_sampling_radius",
+        "domain_neck_bottleneck_channels": "--domain-neck-bottleneck-channels",
+        "domain_neck_se_reduction": "--domain-neck-se-reduction",
         "sup_box_loss_type": "--sup-box-loss-type",
         "kd_class_balance_share": "--kd-class-balance-share",
         "kd_class_min_hm_scales": "--kd-class-min-hm-scales",
@@ -94,6 +96,8 @@ def make_training_args(settings):
                 argv.append(str(value))
     if "uhl_class_aware" in settings and settings["uhl_class_aware"] is not None:
         argv.append("--uhl-class-aware" if settings["uhl_class_aware"] else "--no-uhl-class-aware")
+    if "domain_neck_enabled" in settings and settings["domain_neck_enabled"] is not None:
+        argv.append("--domain-neck" if settings["domain_neck_enabled"] else "--no-domain-neck")
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -285,6 +289,9 @@ def preflight(args, manifest=None):
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "
+        f"domain_neck=(enabled={config.model.domain_neck_enabled}, "
+        f"mid={config.model.domain_neck_bottleneck_channels}, "
+        f"se_r={config.model.domain_neck_se_reduction}) "
         f"small_obj=(center_r={config.model.center_sampling_radius:g}, "
         f"box={config.loss.sup_box_loss_type}, "
         f"kd_cb={config.distill.class_balance_min_share:g}, "
