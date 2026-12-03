@@ -20,6 +20,10 @@ from training.step_policy import configured_teacher_names, resolve_step
 logger = logging.getLogger(__name__)
 
 
+def _supports_domain_routing(model) -> bool:
+    return bool(getattr(getattr(model, "adapter", None), "supports_domain_routing", False))
+
+
 class CurriculumDomainAdaptationTrainer:
     """Execute step plans and own training progress, updates and persistence."""
 
@@ -55,6 +59,7 @@ class CurriculumDomainAdaptationTrainer:
         self.loss_history = defaultdict(list)
         self.initialized_teachers: set[str] = set()
         self.ema_updates: Dict[str, int] = {"rgb": 0, "ir": 0}
+        self.ir_neck_initialized: bool = False
 
     @property
     def ema_initialized(self) -> bool:
@@ -81,6 +86,7 @@ class CurriculumDomainAdaptationTrainer:
             self.config, self.scheduler, self.global_step,
             ema_initialized=self.ema_initialized,
             initialized_teachers=self.initialized_teachers,
+            ir_neck_initialized=self.ir_neck_initialized,
         )
 
         # Data preparation: obtain one source batch with aligned student/teacher
@@ -96,6 +102,12 @@ class CurriculumDomainAdaptationTrainer:
         sample_ids = data["sample_ids"]
         iteration_lr = float(self.optimizer.param_groups[0]["lr"])
         self.optimizer.zero_grad(set_to_none=True)
+
+        # Warm-start IR neck branches from RGB once after warmup, before seeding
+        # ir_teacher from rgb_teacher so both start Stage 2 aligned.
+        if plan.initialize_ir_neck:
+            fcos_models.initialize_ir_neck(self.student, self._teacher_models())
+            self.ir_neck_initialized = True
 
         # Establish teacher references before any forward that can consume them.
         if plan.initialize_teacher_names:
@@ -119,6 +131,8 @@ class CurriculumDomainAdaptationTrainer:
         }
         if resize_short_edge is not None:
             student_raw_kwargs["resize_short_edge"] = resize_short_edge
+        if _supports_domain_routing(self.student):
+            student_raw_kwargs["domain"] = plan.student_neck_domain
         student_output = self.student.raw(
             data["student_images"], targets, **student_raw_kwargs
         )
@@ -153,13 +167,23 @@ class CurriculumDomainAdaptationTrainer:
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
             raise ValueError("teacher_distill_weights must match distillation entries")
-        for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
+        teacher_domains = plan.teacher_neck_domains or (None,) * len(plan.distillation)
+        if len(teacher_domains) != len(plan.distillation):
+            raise ValueError("teacher_neck_domains must match distillation entries")
+        for (teacher_name, settings), teacher_weight, teacher_domain in zip(
+            plan.distillation, teacher_weights, teacher_domains
+        ):
             teacher = self._teacher_for_name(teacher_name)
+            teacher_kwargs = {
+                "sample_ids": sample_ids,
+                "resize_short_edge": resize_short_edge,
+            }
+            if teacher_domain is not None and _supports_domain_routing(teacher):
+                teacher_kwargs["domain"] = teacher_domain
             teacher_output = fcos_models.forward_teacher(
                 teacher,
                 data["teacher_images"],
-                sample_ids=sample_ids,
-                resize_short_edge=resize_short_edge,
+                **teacher_kwargs,
             )
             if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
                 rgb_reference_output = teacher_output
@@ -178,11 +202,17 @@ class CurriculumDomainAdaptationTrainer:
         # privileged RGB KD and cross-domain feature consistency.
         if use_feature_consistency or use_privileged_kd:
             if rgb_reference_output is None:
+                rgb_teacher = self._teacher_for_name("rgb")
+                ref_kwargs = {
+                    "sample_ids": sample_ids,
+                    "resize_short_edge": resize_short_edge,
+                }
+                if _supports_domain_routing(rgb_teacher):
+                    ref_kwargs["domain"] = "rgb"
                 rgb_reference_output = fcos_models.forward_teacher(
-                    self._teacher_for_name("rgb"),
+                    rgb_teacher,
                     data["rgb_reference_images"],
-                    sample_ids=sample_ids,
-                    resize_short_edge=resize_short_edge,
+                    **ref_kwargs,
                 )
             if use_privileged_kd:
                 losses.distill(

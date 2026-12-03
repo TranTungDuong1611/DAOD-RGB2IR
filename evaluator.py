@@ -329,7 +329,16 @@ class PseudoLabelEvaluator:
         if state != self.state_dict():
             raise ValueError("pseudo-label evaluation subset or batch size changed on resume")
 
-    def evaluate(self, teacher, settings, *, iou_threshold, resize_short_edge, full_dataset=False):
+    def evaluate(
+        self,
+        teacher,
+        settings,
+        *,
+        iou_threshold,
+        resize_short_edge,
+        full_dataset=False,
+        domain: str = "ir",
+    ):
         loader = self.full_loader if full_dataset else self.fixed_loader
         batch_metrics, sample_ids = [], []
         # No student forward, target-dependent selection, backward, or EMA is
@@ -338,7 +347,10 @@ class PseudoLabelEvaluator:
             for images, ids in loader:
                 images = (images.to(self.device) if isinstance(images, torch.Tensor)
                           else tuple(image.to(self.device) for image in images))
-                output = teacher.raw(images, sample_ids=ids, resize_short_edge=resize_short_edge)
+                raw_kwargs = {"sample_ids": ids, "resize_short_edge": resize_short_edge}
+                if getattr(getattr(teacher, "adapter", None), "supports_domain_routing", False):
+                    raw_kwargs["domain"] = domain
+                output = teacher.raw(images, **raw_kwargs)
                 annotations = self.reader.read(ids, output.context.original_image_sizes, hflipped=False)
                 masks = select_distillation_masks(output.predictions, settings)
                 batch_metrics.append(evaluate_pseudo_labels(
@@ -449,6 +461,7 @@ class TrainingEvaluator:
             result = self.pseudo_label_evaluator.evaluate(
                 self.teachers[name], settings, iou_threshold=audit.iou_threshold,
                 resize_short_edge=self.config.model.min_sizes[-1], full_dataset=final,
+                domain="rgb" if name == "rgb" else "ir",
             )
             records.append({
                 **result, "global_step": global_step, "phase": current_phase.name,
@@ -479,7 +492,10 @@ class TrainingEvaluator:
                      for key, value in target.items()}
                     for target in targets
                 ]
-                predictions = model(images, sample_ids=sample_ids)
+                eval_kwargs = {"sample_ids": sample_ids}
+                if getattr(getattr(model, "adapter", None), "supports_domain_routing", False):
+                    eval_kwargs["domain"] = "rgb" if domain_name == "RGB" else "ir"
+                predictions = model(images, **eval_kwargs)
                 self.evaluator.update(predictions, targets)
         metrics = self.evaluator.compute()
         logger.info(

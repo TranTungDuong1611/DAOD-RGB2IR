@@ -14,6 +14,7 @@ from torchvision.models.detection import (
 from config import EMAConfig, FCOSModelConfig, TrainingConfig
 from loss.detection_criterion import DetectionLossCriterion
 from .detector_wrapper import DetectorWrapper
+from .domain_residual_neck import DomainResidualNeck
 from .fcos_adapter import (
     ClassificationInitMode,
     FCOSIoUHead,
@@ -95,9 +96,18 @@ def build_fcos_model(
     ):
         setattr(base_detector, name, getattr(config.model, name))
 
+    domain_neck = None
+    if config.model.domain_neck_enabled:
+        domain_neck = DomainResidualNeck(
+            channels=int(base_detector.backbone.out_channels),
+            bottleneck_channels=config.model.domain_neck_bottleneck_channels,
+            num_levels=len(base_detector.anchor_generator.sizes),
+            se_reduction=config.model.domain_neck_se_reduction,
+        )
     adapter = TorchvisionFCOSAdapter(
         base_detector,
         class_names=config.model.class_names,
+        domain_neck=domain_neck,
     )
     criterion = DetectionLossCriterion(
         alpha=config.model.vfl_alpha,
@@ -153,6 +163,22 @@ def initialize_teachers(student, teachers, *, names):
         copy_student_to_teacher(teacher, student)
 
 
+def initialize_ir_neck(student, teachers=None) -> bool:
+    """Warm-start IR residual neck branches from RGB once after warmup."""
+    student_neck = getattr(getattr(student, "adapter", None), "domain_neck", None)
+    if student_neck is None:
+        return False
+    student_neck.initialize_ir_from_rgb()
+    if teachers:
+        for teacher in teachers.values():
+            if teacher is None:
+                continue
+            teacher_neck = getattr(getattr(teacher, "adapter", None), "domain_neck", None)
+            if teacher_neck is not None:
+                teacher_neck.initialize_ir_from_rgb()
+    return True
+
+
 def get_teacher(teachers, name):
     """Resolve a configured teacher and restore inference mode before use."""
     teacher = teachers.get(name)
@@ -162,12 +188,14 @@ def get_teacher(teachers, name):
     return teacher
 
 
-def forward_teacher(teacher, images, *, sample_ids, resize_short_edge):
+def forward_teacher(teacher, images, *, sample_ids, resize_short_edge, domain=None):
     """Reuse student-selected geometry and keep teacher forward outside autograd."""
     with torch.no_grad():
         kwargs = {"sample_ids": sample_ids}
         if resize_short_edge is not None:
             kwargs["resize_short_edge"] = resize_short_edge
+        if domain is not None:
+            kwargs["domain"] = domain
         return teacher.raw(images, **kwargs)
 
 
@@ -218,6 +246,7 @@ __all__ = [
     "ClassificationInitMode",
     "build_fcos_model",
     "build_fcos_trio",
+    "initialize_ir_neck",
     "initialize_teachers",
     "get_teacher",
     "forward_teacher",

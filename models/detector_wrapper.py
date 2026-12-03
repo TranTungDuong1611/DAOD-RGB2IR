@@ -72,6 +72,7 @@ class DetectorWrapper(nn.Module):
         targets: Optional[Targets] = None,
         sample_ids: Optional[Sequence[str]] = None,
         resize_short_edge: Optional[int] = None,
+        domain: Optional[str] = None,
     ) -> AdapterOutput:
         image_list = self._normalize_images(images)
         if targets is not None and len(targets) != len(image_list):
@@ -81,11 +82,14 @@ class DetectorWrapper(nn.Module):
 
         if resize_short_edge is not None and resize_short_edge <= 0:
             raise ValueError("resize_short_edge must be positive")
+        adapter_kwargs = {"sample_ids": resolved_ids}
+        if domain is not None and getattr(self.adapter, "supports_domain_routing", False):
+            adapter_kwargs["domain"] = domain
         with self.adapter.resize_short_edge(resize_short_edge):
             output = self.adapter(
                 image_list,
                 targets,
-                sample_ids=resolved_ids,
+                **adapter_kwargs,
             )
         if output.sample_ids is None and resolved_ids is not None:
             output = replace(output, sample_ids=resolved_ids)
@@ -143,10 +147,11 @@ class DetectorWrapper(nn.Module):
         images: Sequence[Tensor] | Tensor,
         targets: Optional[Targets] = None,
         sample_ids: Optional[Sequence[str]] = None,
+        domain: Optional[str] = None,
     ):
         if self.training and targets is None:
             raise ValueError("Training requires targets; use raw() for unlabeled images")
-        output = self.raw(images, targets, sample_ids)
+        output = self.raw(images, targets, sample_ids, domain=domain)
         if not self.training:
             return self.adapter.postprocess(output)
         return self.supervised_from_output(output, targets)
@@ -159,6 +164,8 @@ class DetectorWrapper(nn.Module):
         settings: DistillationSettings,
         sample_ids: Optional[Sequence[str]] = None,
         teacher_sample_ids: Optional[Sequence[str]] = None,
+        domain: Optional[str] = None,
+        teacher_domain: Optional[str] = None,
     ) -> CriterionResult:
         """Convenience one-teacher call; the trainer owns routing and EMA."""
 
@@ -171,12 +178,14 @@ class DetectorWrapper(nn.Module):
             student_images,
             sample_ids=sample_ids,
             resize_short_edge=resize_short_edge,
+            domain=domain,
         )
         with torch.no_grad():
             teacher_output = teacher.raw(
                 teacher_images,
                 sample_ids=teacher_sample_ids,
                 resize_short_edge=resize_short_edge,
+                domain=teacher_domain,
             )
         return self.distill_from_outputs(
             student_output,

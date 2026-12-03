@@ -28,6 +28,11 @@ class FCOSModelConfig:
     vfl_gamma: float = 2.0
     vfl_weight_type: str = "iou"
 
+    # Post-FPN identity-skip domain residual neck with RGB/IR adapters, SE and zero-init gates.
+    domain_neck_enabled: bool = True
+    domain_neck_bottleneck_channels: int = 64
+    domain_neck_se_reduction: int = 16
+
     def __post_init__(self):
         if isinstance(self.weights, str) and self.weights.strip().lower() in {"none", ""}:
             self.weights = None
@@ -56,6 +61,12 @@ class FCOSModelConfig:
             raise ValueError("score_thresh and nms_thresh must be in [0, 1]")
         if self.topk_candidates <= 0 or self.detections_per_img <= 0:
             raise ValueError("detection top-k values must be positive")
+        if not isinstance(self.domain_neck_enabled, bool):
+            raise ValueError("domain_neck_enabled must be a boolean")
+        for name in ("domain_neck_bottleneck_channels", "domain_neck_se_reduction"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
 
 
 __all__ = ['FCOSModelConfig']

@@ -20,6 +20,7 @@ from torchvision.models.detection.transform import resize_boxes
 
 from configs.model import FCOSModelConfig
 from configs.types import ClassificationInitMode
+from .domain_residual_neck import normalize_domain
 
 from .detector_adapter import (
     AdapterOutput,
@@ -192,6 +193,7 @@ class FCOSAdapterContext:
     sample_ids: Optional[Tuple[str, ...]] = None
     class_names: Tuple[str, ...] = FCOSModelConfig.class_names
     features: Tuple[Tensor, ...] = ()
+    domain: str = "rgb"
 
     @property
     def transformed_image_sizes(self) -> Tuple[Tuple[int, int], ...]:
@@ -218,16 +220,20 @@ def _aligned_box_iou(pred_boxes: Tensor, target_boxes: Tensor, eps: float = 1e-7
 class TorchvisionFCOSAdapter(DetectorAdapter):
     """Run Torchvision FCOS once and expose normalized detection tensors."""
 
+    supports_domain_routing = True
+
     def __init__(
         self,
         detector: nn.Module,
         class_names: Sequence[str] = FCOSModelConfig.class_names,
+        domain_neck: Optional[nn.Module] = None,
     ) -> None:
         super().__init__()
         names = tuple(class_names)
         self.detector = detector
         self.class_names = names
         self.num_classes = len(names)
+        self.domain_neck = domain_neck
 
     def select_training_resize_short_edge(self) -> int:
         """Choose once so student and EMA teachers use identical anchors."""
@@ -257,7 +263,9 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
         images: Sequence[Tensor] | Tensor,
         targets: Optional[Targets] = None,
         sample_ids: Optional[Tuple[str, ...]] = None,
+        domain: str = "rgb",
     ) -> AdapterOutput:
+        resolved_domain = normalize_domain(domain)
         image_list = images
         target_list = None if targets is None else list(targets)
         resolved_ids = sample_ids
@@ -271,6 +279,8 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
         features = self.detector.backbone(transformed_images.tensors)
         if isinstance(features, Tensor):
             features = OrderedDict([("0", features)])
+        if self.domain_neck is not None:
+            features = self.domain_neck(features, domain=resolved_domain)
         feature_list = tuple(features.values())
         head_outputs = self.detector.head(feature_list)
         anchors_list = tuple(
@@ -317,6 +327,7 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
             sample_ids=resolved_ids,
             class_names=self.class_names,
             features=feature_list[:3],
+            domain=resolved_domain,
         )
         return AdapterOutput(
             tuple(predictions), context=context, sample_ids=resolved_ids
