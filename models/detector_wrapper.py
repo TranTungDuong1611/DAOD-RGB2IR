@@ -111,6 +111,30 @@ class DetectorWrapper(nn.Module):
             pair.detached_teacher(), settings,
         )
 
+    def background_mining_from_outputs(
+        self,
+        student_output: AdapterOutput,
+        teacher_outputs: Sequence[AdapterOutput],
+        selected_masks_list: Sequence[Sequence[Tensor]],
+        *,
+        teacher_thresh: float,
+        student_thresh: float,
+        max_ratio: float,
+        hm_denominator: float,
+    ) -> CriterionResult:
+        pairs = tuple(
+            self.adapter.prepare_distillation(student_output, t_out).detached_teacher()
+            for t_out in teacher_outputs
+        )
+        return self.criterion.confident_background_mining(
+            pairs,
+            selected_masks_list,
+            teacher_thresh=teacher_thresh,
+            student_thresh=student_thresh,
+            max_ratio=max_ratio,
+            hm_denominator=hm_denominator,
+        )
+
     def color_consistency_from_outputs(
         self,
         student_output,

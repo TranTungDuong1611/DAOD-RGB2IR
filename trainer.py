@@ -150,6 +150,8 @@ class CurriculumDomainAdaptationTrainer:
             and plan.distill_weight > 0.0
         )
         rgb_reference_output = None
+        teacher_outputs = []
+        distill_results = []
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
             raise ValueError("teacher_distill_weights must match distillation entries")
@@ -163,7 +165,7 @@ class CurriculumDomainAdaptationTrainer:
             )
             if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
                 rgb_reference_output = teacher_output
-            losses.distill(
+            distill_result = losses.distill(
                 self.student,
                 student_output,
                 teacher_output,
@@ -171,6 +173,43 @@ class CurriculumDomainAdaptationTrainer:
                 teacher_name=teacher_name,
                 phase_weight=plan.distill_weight * teacher_weight,
             )
+            teacher_outputs.append(teacher_output)
+            distill_results.append(distill_result)
+
+        # On unlabeled ir_real, reuse the already-computed teacher predictions
+        # (0 extra forward passes) to suppress confident student false positives
+        # where every active teacher agrees the anchor is background.
+        if (
+            plan.bg_neg_mining_weight > 0.0
+            and teacher_outputs
+            and callable(getattr(self.student, "background_mining_from_outputs", None))
+            and callable(
+                getattr(
+                    getattr(self.student, "criterion", None),
+                    "confident_background_mining",
+                    None,
+                )
+            )
+        ):
+            hm_sums = [
+                float(r.metrics["kd_hm_sum"].detach().item())
+                for r in distill_results
+                if r is not None and "kd_hm_sum" in r.metrics
+            ]
+            hm_denominator = max(hm_sums) if hm_sums else 1.0
+            losses.background_mining(
+                self.student,
+                student_output,
+                teacher_outputs,
+                [r.selected_masks for r in distill_results],
+                weight=plan.distill_weight * plan.bg_neg_mining_weight,
+                teacher_thresh=self.config.loss.ir_real_bg_teacher_thresh,
+                student_thresh=self.config.loss.ir_real_bg_student_thresh,
+                max_ratio=self.config.loss.ir_real_bg_max_ratio,
+                hm_denominator=hm_denominator,
+            )
+        teacher_outputs.clear()
+        distill_results.clear()
 
         # The reference is pure RGB from the same source geometry. When RGB
         # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse

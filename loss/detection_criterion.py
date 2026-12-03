@@ -607,6 +607,97 @@ class DetectionLossCriterion(DetectorCriterion):
             )),
         )
 
+    def confident_background_mining(
+        self,
+        pairs: Sequence[DistillationPair],
+        selected_masks_list: Sequence[Sequence[Tensor]],
+        *,
+        teacher_thresh: float = LossConfig.ir_real_bg_teacher_thresh,
+        student_thresh: float = LossConfig.ir_real_bg_student_thresh,
+        max_ratio: float = LossConfig.ir_real_bg_max_ratio,
+        hm_denominator: float = 1.0,
+    ) -> CriterionResult:
+        """Penalize confident student false positives where all teachers agree on background.
+
+        Leaves uncertain anchors (between ``teacher_thresh`` and ``min_hm``) untouched
+        so missed small objects are never suppressed.
+        """
+        if not pairs or len(pairs) != len(selected_masks_list):
+            raise ValueError("pairs and selected_masks_list must be non-empty and match in length")
+        for name, value in (("teacher_thresh", teacher_thresh), ("student_thresh", student_thresh)):
+            if isinstance(value, bool) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must be finite and in [0, 1]")
+        if isinstance(max_ratio, bool) or not math.isfinite(max_ratio) or max_ratio <= 0.0:
+            raise ValueError("max_ratio must be finite and positive")
+        if isinstance(hm_denominator, bool) or not math.isfinite(hm_denominator) or hm_denominator < 0.0:
+            raise ValueError("hm_denominator must be finite and non-negative")
+
+        student_cls = _cat_or_none([p.class_logits for p in pairs[0].student])
+        if student_cls is None or student_cls.shape[0] == 0:
+            device = torch.device("cpu") if student_cls is None else student_cls.device
+            zero = _zero_with_grad() if student_cls is None else _zero_with_grad(student_cls)
+            return CriterionResult(
+                losses={"loss_kd_bg_neg": zero},
+                metrics={
+                    "bg_neg_candidates": torch.tensor(0.0, device=device),
+                    "bg_neg_mined_count": torch.tensor(0.0, device=device),
+                },
+            )
+
+        total_rows = student_cls.shape[0]
+        device = student_cls.device
+        with torch.no_grad():
+            any_selected = torch.zeros(total_rows, dtype=torch.bool, device=device)
+            all_teachers_bg = torch.ones(total_rows, dtype=torch.bool, device=device)
+            for pair, masks in zip(pairs, selected_masks_list):
+                t_cls = _cat_or_none([p.class_logits for p in pair.teacher])
+                if t_cls is None or t_cls.shape != student_cls.shape:
+                    raise ValueError("teacher class logits must match student shape")
+                t_max_prob = t_cls.detach().sigmoid().max(dim=1).values
+                all_teachers_bg &= t_max_prob < teacher_thresh
+                if masks:
+                    sel = torch.cat([m.to(device=device, dtype=torch.bool) for m in masks], dim=0)
+                    if sel.shape != (total_rows,):
+                        raise ValueError("selected_masks must match total anchor count")
+                    any_selected |= sel
+
+            bg_anchor_mask = (~any_selected) & all_teachers_bg
+            bg_candidates = int(bg_anchor_mask.sum().item())
+
+            s_prob = student_cls.detach().sigmoid()
+            hard_mask = bg_anchor_mask[:, None] & (s_prob > student_thresh)
+            flat_indices = torch.nonzero(hard_mask.reshape(-1), as_tuple=False).squeeze(1)
+            selected_count = max(1, int(any_selected.sum().item()))
+            max_cells = max(16, int(math.ceil(max_ratio * selected_count)))
+            if flat_indices.numel() > max_cells:
+                flat_probs = s_prob.reshape(-1)[flat_indices]
+                top_rel = flat_probs.topk(max_cells, dim=0).indices
+                flat_indices = flat_indices[top_rel]
+
+        mined_count = int(flat_indices.numel())
+        if mined_count > 0:
+            mined_logits = student_cls.reshape(-1)[flat_indices]
+            mined_probs = mined_logits.sigmoid()
+            focal_weight = self.alpha * mined_probs.pow(self.gamma)
+            per_cell = (
+                F.binary_cross_entropy_with_logits(
+                    mined_logits, torch.zeros_like(mined_logits), reduction="none"
+                )
+                * focal_weight
+            )
+            denominator = max(1.0, float(hm_denominator))
+            loss_bg_neg = per_cell.sum() / denominator
+        else:
+            loss_bg_neg = _zero_with_grad(student_cls)
+
+        return CriterionResult(
+            losses={"loss_kd_bg_neg": loss_bg_neg},
+            metrics={
+                "bg_neg_candidates": torch.tensor(float(bg_candidates), device=device),
+                "bg_neg_mined_count": torch.tensor(float(mined_count), device=device),
+            },
+        )
+
 
 __all__ = [
     "DetectionLossCriterion",

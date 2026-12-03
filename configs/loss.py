@@ -26,6 +26,11 @@ class LossConfig:
     color_consistency_weight: float = 0.5
     gan_feature_consistency_weight: float = 0.25
     feature_consistency_stage5_scale: float = 0.5
+    # Confident-Background Negative Mining on unlabeled ir_real (0 disables).
+    ir_real_bg_neg_weight: float = 0.5
+    ir_real_bg_teacher_thresh: float = 0.05
+    ir_real_bg_student_thresh: float = 0.10
+    ir_real_bg_max_ratio: float = 3.0
     color_consistency_levels: Tuple[str, ...] = ("p3", "p4", "p5")
     color_consistency_level_weights: Tuple[float, ...] = (1.0, 1.0, 1.0)
     color_consistency_assignment: str = "fpn_canonical"
@@ -59,10 +64,21 @@ class LossConfig:
             "color_consistency_weight",
             "gan_feature_consistency_weight",
             "feature_consistency_stage5_scale",
+            "ir_real_bg_neg_weight",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
+        for name in ("ir_real_bg_teacher_thresh", "ir_real_bg_student_thresh"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must be finite and in [0, 1]")
+        if (
+            isinstance(self.ir_real_bg_max_ratio, bool)
+            or not math.isfinite(self.ir_real_bg_max_ratio)
+            or self.ir_real_bg_max_ratio <= 0.0
+        ):
+            raise ValueError("ir_real_bg_max_ratio must be finite and positive")
         if self.sup_box_loss_type not in {"iou", "giou"}:
             raise ValueError("sup_box_loss_type must be 'iou' or 'giou'")
         levels = self.color_consistency_levels
