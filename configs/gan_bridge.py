@@ -19,7 +19,8 @@ class BridgeScheduleConfig:
         (2, 2, 4, 2),
         (2, 1, 3, 4),
     )
-    phase_fractions: Tuple[float, ...] = (0.2, 0.4, 0.6, 0.8, 1.0)
+    # 14k schedule: Stage1=2000, Stage2=3500, Stage3=2500 + Stage4=3000 (Phase3=5500), Stage5=3000.
+    phase_fractions: Tuple[float, ...] = (0.142857, 0.392857, 0.571428, 0.785714, 1.0)
 
     def __post_init__(self):
         self.phase_ratios = tuple(tuple(row) for row in self.phase_ratios)

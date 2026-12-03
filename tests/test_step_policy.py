@@ -45,7 +45,7 @@ def test_curriculum_resolves_physical_source_and_teacher_policy(
 
 
 def test_baseline_remains_supervised_after_the_curriculum_warmup():
-    config = TrainingConfig(workflow="rgb_baseline", ema=EMAConfig(start_steps=0))
+    config = TrainingConfig(workflow="rgb_baseline", total_iters=10000, ema=EMAConfig(start_steps=0))
     plan = policy.resolve_step(config, CurriculumScheduler(config), 9000, ema_initialized=False)
 
     assert plan.phase is Phase.PHASE4_IR_FOCUS
@@ -197,6 +197,7 @@ def test_bridge_stage1_smooths_rgb_teacher_then_seeds_ir_teacher_at_stage2():
         workflow="gan_bridge",
         total_iters=20,
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+        bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
     )
     assert config.ema.start_steps == 2
     scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
@@ -241,6 +242,7 @@ def test_bridge_explicit_ema_start_at_warmup_end_initializes_both_from_student()
         total_iters=20,
         ema=EMAConfig(start_steps=4),
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+        bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
     )
     scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
     for step in range(4):
