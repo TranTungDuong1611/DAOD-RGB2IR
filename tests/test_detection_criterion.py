@@ -25,8 +25,9 @@ def supervised_batch(class_logits, boxes, quality_logits, class_targets, box_tar
 
 class DetectorCriterionTests(unittest.TestCase):
     def test_uhl_uses_intra_image_box_overlap_and_teacher_labels(self):
+        # Default uhl_class_aware=True computes overlap strictly among same-class predictions
+        # so overlapping cross-class objects (e.g. person + bicycle) do not penalize each other.
         criterion = DetectionLossCriterion(alpha=0.75, gamma=2.0, weight_type="iou")
-        student_logits = torch.zeros(3, 2, requires_grad=True)
         student_boxes = torch.tensor(
             [
                 [0.0, 0.0, 2.0, 2.0],
@@ -36,34 +37,61 @@ class DetectorCriterionTests(unittest.TestCase):
             requires_grad=True,
         )
         student_quality = torch.zeros(3, requires_grad=True)
-        teacher_logits = torch.tensor(
+
+        # Cross-class overlap (class 0 vs class 1): ignored under default class-aware UHL.
+        cross_logits = torch.zeros(3, 2, requires_grad=True)
+        cross_teacher_logits = torch.tensor(
             [[10.0, -10.0], [-10.0, 10.0], [10.0, -10.0]],
             requires_grad=True,
         )
-        teacher = Predictions(
-            teacher_logits,
-            student_boxes.detach().clone(),
-            torch.full((3,), 10.0, requires_grad=True),
-        )
-        result = criterion.distillation(
+        cross_res = criterion.distillation(
             DistillationPair(
-                (Predictions(student_logits, student_boxes, student_quality),),
-                (teacher,),
+                (Predictions(cross_logits, student_boxes, student_quality),),
+                (Predictions(cross_teacher_logits, student_boxes.detach().clone(), torch.full((3,), 10.0)),),
             ),
             DistillationSettings(top_ratio=1.0, min_hm=0.0),
         )
+        self.assertEqual(cross_res.losses["loss_kd_uhl"].item(), 0.0)
+        cross_res.losses["loss_kd_uhl"].backward()
+        self.assertEqual(cross_logits.grad.abs().sum().item(), 0.0)
 
+        # Same-class overlap (boxes 0 and 1 both class 0, box 2 isolated): exact overlap target.
+        same_logits = torch.zeros(3, 2, requires_grad=True)
+        same_teacher_logits = torch.tensor(
+            [[10.0, -10.0], [10.0, -10.0], [10.0, -10.0]],
+            requires_grad=True,
+        )
+        same_res = criterion.distillation(
+            DistillationPair(
+                (Predictions(same_logits, student_boxes, student_quality),),
+                (Predictions(same_teacher_logits, student_boxes.detach().clone(), torch.full((3,), 10.0)),),
+            ),
+            DistillationSettings(top_ratio=1.0, min_hm=0.0),
+        )
         overlap = 1.0 / 3.0
         expected = math.log(2.0) * (
             2.0 * overlap + 2.0 * 0.75 * 0.5 ** 2
         ) / 4.0
-        self.assertAlmostEqual(result.losses["loss_kd_uhl"].item(), expected, places=6)
-
-        result.losses["loss_kd_uhl"].backward()
-        self.assertGreater(student_logits.grad[:2].abs().sum().item(), 0.0)
-        self.assertEqual(student_logits.grad[2].abs().sum().item(), 0.0)
+        self.assertAlmostEqual(same_res.losses["loss_kd_uhl"].item(), expected, places=6)
+        same_res.losses["loss_kd_uhl"].backward()
+        self.assertGreater(same_logits.grad[:2].abs().sum().item(), 0.0)
+        self.assertEqual(same_logits.grad[2].abs().sum().item(), 0.0)
         self.assertIsNone(student_boxes.grad)
-        self.assertIsNone(teacher_logits.grad)
+        self.assertIsNone(same_teacher_logits.grad)
+
+        # Legacy class-agnostic mode (uhl_class_aware=False) retains cross-class overlap.
+        legacy_criterion = DetectionLossCriterion(
+            alpha=0.75, gamma=2.0, weight_type="iou", uhl_class_aware=False,
+        )
+        legacy_logits = torch.zeros(3, 2, requires_grad=True)
+        legacy_res = legacy_criterion.distillation(
+            DistillationPair(
+                (Predictions(legacy_logits, student_boxes, student_quality),),
+                (Predictions(cross_teacher_logits, student_boxes.detach().clone(), torch.full((3,), 10.0)),),
+            ),
+            DistillationSettings(top_ratio=1.0, min_hm=0.0),
+        )
+        self.assertAlmostEqual(legacy_res.losses["loss_kd_uhl"].item(), expected, places=6)
 
     def test_uhl_does_not_compare_boxes_across_images(self):
         student_predictions = tuple(

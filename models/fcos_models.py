@@ -105,6 +105,7 @@ def build_fcos_model(
         weight_type=config.model.vfl_weight_type,
         kd_gamma=config.distill.kd_gamma,
         sup_box_loss_type=config.loss.sup_box_loss_type,
+        uhl_class_aware=config.loss.uhl_class_aware,
     )
     wrapper = DetectorWrapper(adapter, criterion)
     wrapper.effective_config = config

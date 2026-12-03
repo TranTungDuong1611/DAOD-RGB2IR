@@ -6,7 +6,7 @@ from typing import Optional, Sequence
 import torch
 from torch import Tensor
 import torch.nn.functional as F
-from torchvision.ops import roi_align
+from torchvision.ops import batched_nms, roi_align
 
 from configs.distillation import DistillConfig
 from configs.loss import LossConfig
@@ -202,19 +202,96 @@ def select_distillation_masks(predictions, settings):
     return tuple(selected.split([len(p.boxes) for p in predictions]))
 
 
+@torch.no_grad()
+def extract_pseudo_feature_targets(
+    predictions: Sequence,
+    image_sizes: Sequence[tuple[int, int]],
+    *,
+    hm_alpha: float = DistillConfig.hm_alpha,
+    hm_beta: float = DistillConfig.hm_beta,
+    score_thresh: float = LossConfig.ir_real_fc_score_thresh,
+    class_min_hm_scales: Optional[Sequence[float]] = None,
+    nms_iou_thresh: float = 0.5,
+    max_boxes_per_img: int = 30,
+    min_box_size: float = 4.0,
+) -> tuple[dict[str, Tensor], ...]:
+    """Extract clean NMS pseudo-boxes, labels and HM scores in resized-image coordinates."""
+    if len(predictions) != len(image_sizes):
+        raise ValueError("predictions and image_sizes must have the same length")
+    if (
+        isinstance(score_thresh, bool)
+        or not math.isfinite(score_thresh)
+        or not 0.0 <= score_thresh <= 1.0
+    ):
+        raise ValueError("score_thresh must be finite and in [0, 1]")
+    targets = []
+    for pred, (height, width) in zip(predictions, image_sizes):
+        device = pred.boxes.device
+        dtype = pred.boxes.dtype
+        empty = {
+            "boxes": torch.zeros((0, 4), dtype=dtype, device=device),
+            "labels": torch.zeros((0,), dtype=torch.long, device=device),
+            "scores": torch.zeros((0,), dtype=dtype, device=device),
+        }
+        if pred.boxes.shape[0] == 0:
+            targets.append(empty)
+            continue
+        probs = pred.class_logits.detach().sigmoid()
+        max_prob, labels = probs.max(dim=1)
+        quality = pred.quality_logits.detach().sigmoid()
+        hm = max_prob.pow(hm_alpha) * quality.pow(hm_beta)
+        if class_min_hm_scales is not None:
+            if len(class_min_hm_scales) != probs.shape[1]:
+                raise ValueError(
+                    f"class_min_hm_scales length ({len(class_min_hm_scales)}) "
+                    f"must match num_classes ({probs.shape[1]})"
+                )
+            scales = torch.tensor(class_min_hm_scales, dtype=hm.dtype, device=device)
+            row_thresh = score_thresh * scales[labels]
+        else:
+            row_thresh = score_thresh
+        keep = (
+            torch.isfinite(hm)
+            & (hm >= row_thresh)
+            & torch.isfinite(pred.boxes).all(dim=1)
+        )
+        if not bool(keep.any().item()):
+            targets.append(empty)
+            continue
+        boxes = pred.boxes.detach()[keep].clone()
+        boxes[:, 0::2] = boxes[:, 0::2].clamp(0.0, float(width))
+        boxes[:, 1::2] = boxes[:, 1::2].clamp(0.0, float(height))
+        wh = boxes[:, 2:4] - boxes[:, 0:2]
+        valid = (wh[:, 0] >= min_box_size) & (wh[:, 1] >= min_box_size)
+        if not bool(valid.any().item()):
+            targets.append(empty)
+            continue
+        boxes = boxes[valid]
+        scores = hm[keep][valid].to(dtype=dtype)
+        labels = labels[keep][valid]
+        nms_keep = batched_nms(boxes, scores, labels, nms_iou_thresh)[:max_boxes_per_img]
+        targets.append({
+            "boxes": boxes[nms_keep].detach(),
+            "labels": labels[nms_keep].detach(),
+            "scores": scores[nms_keep].detach(),
+        })
+    return tuple(targets)
+
+
 _FPN_LEVEL_NUMBERS = {"p3": 3, "p4": 4, "p5": 5}
 
 
 def _assign_rois_to_levels(
     boxes: Tensor,
+    roi_weights: Tensor,
     levels: Sequence[str],
     *,
     assignment: str,
     canonical_scale: float,
-) -> tuple[Optional[Tensor], ...]:
-    """Partition valid ROI rows ``[M, 5]`` across FPN levels."""
+) -> tuple[Optional[tuple[Tensor, Tensor]], ...]:
+    """Partition valid ROI rows ``[M, 5]`` and weights ``[M]`` across FPN levels."""
     if assignment == "all":
-        return tuple(boxes for _ in levels)
+        return tuple((boxes, roi_weights) for _ in levels)
     if any(level not in _FPN_LEVEL_NUMBERS for level in levels):
         raise ValueError("fpn_canonical assignment supports P3-P5 levels")
     wh = (boxes[:, 3:5] - boxes[:, 1:3]).clamp_min(1e-6)
@@ -237,7 +314,7 @@ def _assign_rois_to_levels(
     per_level = []
     for index in range(len(levels)):
         mask = assigned_index == index
-        per_level.append(boxes[mask] if bool(mask.any().item()) else None)
+        per_level.append((boxes[mask], roi_weights[mask]) if bool(mask.any().item()) else None)
     return tuple(per_level)
 
 
@@ -251,17 +328,21 @@ class DetectionLossCriterion(DetectorCriterion):
         weight_type: str = FCOSModelConfig.vfl_weight_type,
         kd_gamma: float = DistillConfig.kd_gamma,
         sup_box_loss_type: str = "giou",
+        uhl_class_aware: bool = LossConfig.uhl_class_aware,
     ) -> None:
         super().__init__()
         if alpha < 0 or gamma < 0 or kd_gamma < 0:
             raise ValueError("loss exponents must be non-negative")
         if sup_box_loss_type not in {"iou", "giou"}:
             raise ValueError("sup_box_loss_type must be 'iou' or 'giou'")
+        if not isinstance(uhl_class_aware, bool):
+            raise ValueError("uhl_class_aware must be a boolean")
         self.alpha = float(alpha)
         self.gamma = float(gamma)
         self.weight_type = weight_type
         self.kd_gamma = float(kd_gamma)
         self.sup_box_loss_type = sup_box_loss_type
+        self.uhl_class_aware = uhl_class_aware
 
     def color_consistency(
         self,
@@ -272,14 +353,15 @@ class DetectionLossCriterion(DetectorCriterion):
         canonical_scale: float = LossConfig.color_consistency_canonical_scale,
         grid_size: int = LossConfig.color_consistency_grid_size,
         metric: str = LossConfig.color_consistency_metric,
+        class_weights: Optional[Sequence[float]] = None,
     ) -> CriterionResult:
         """Object-level feature consistency across configured FPN levels.
 
-        ROIAlign uses GT in resized-image coordinates. Teacher features are
-        detached before pooling; only student features receive this gradient.
-        With ``assignment="fpn_canonical"``, each box is matched to its canonical
-        FPN level (P3/P4/P5) and active level weights are renormalized so empty
-        levels never dilute the batch loss.
+        ROIAlign uses GT or pseudo-boxes in resized-image coordinates. Teacher
+        features are detached before pooling; only student features receive this
+        gradient. With ``assignment="fpn_canonical"``, each box is matched to
+        its canonical FPN level (P3/P4/P5) and active level weights are
+        renormalized so empty levels never dilute the batch loss.
         """
         count = len(pair.student)
         if not count or any(
@@ -302,6 +384,12 @@ class DetectionLossCriterion(DetectorCriterion):
         if metric not in {"cosine", "l1"}:
             raise ValueError("color consistency metric must be 'cosine' or 'l1'")
         reference = pair.student[0]
+        class_weight_tensor = None
+        if class_weights is not None:
+            cw = tuple(class_weights)
+            if not cw or any(isinstance(w, bool) or not math.isfinite(w) or w <= 0.0 for w in cw):
+                raise ValueError("color consistency class_weights must be non-empty positive finite values")
+            class_weight_tensor = torch.tensor(cw, device=reference.device, dtype=reference.dtype)
         for student, teacher, scale in zip(pair.student, pair.teacher, pair.spatial_scales):
             if (
                 student.ndim != 4
@@ -317,21 +405,42 @@ class DetectionLossCriterion(DetectorCriterion):
             ):
                 raise ValueError("color consistency requires matched floating point feature maps and targets")
         rois = []
+        roi_weights = []
         for index, target in enumerate(pair.targets):
             boxes = target["boxes"].detach().to(device=reference.device, dtype=reference.dtype)
             if boxes.ndim != 2 or boxes.shape[1] != 4:
                 raise ValueError("object boxes must have shape [N, 4]")
             valid = torch.isfinite(boxes).all(dim=1) & (boxes[:, 2] > boxes[:, 0]) & (boxes[:, 3] > boxes[:, 1])
+            weights = torch.ones(len(boxes), device=reference.device, dtype=reference.dtype)
+            if class_weight_tensor is not None and "labels" in target:
+                labels = target["labels"].detach().to(device=reference.device, dtype=torch.long)
+                if labels.shape != (len(boxes),):
+                    raise ValueError("object labels must match boxes length")
+                if len(boxes) and (
+                    int(labels.min().item()) < 0 or int(labels.max().item()) >= len(class_weight_tensor)
+                ):
+                    raise ValueError("object labels out of range for class_weights")
+                weights = weights * class_weight_tensor[labels]
+            if "scores" in target:
+                scores = target["scores"].detach().to(device=reference.device, dtype=reference.dtype)
+                if scores.shape != (len(boxes),):
+                    raise ValueError("object scores must match boxes length")
+                valid = valid & torch.isfinite(scores) & (scores > 0.0)
+                weights = weights * scores.clamp_min(0.0)
             boxes = boxes[valid]
+            weights = weights[valid]
             if boxes.numel():
                 rois.append(torch.cat((boxes.new_full((len(boxes), 1), index), boxes), dim=1))
+                roi_weights.append(weights)
         losses = []
         actives = []
         metrics = {"color_objects": sum(len(roi) for roi in rois)}
         all_boxes = torch.cat(rois) if rois else None
-        per_level_boxes = (
+        all_weights = torch.cat(roi_weights) if roi_weights else None
+        per_level_items = (
             _assign_rois_to_levels(
                 all_boxes,
+                all_weights,
                 pair.levels,
                 assignment=assignment,
                 canonical_scale=canonical_scale,
@@ -339,15 +448,16 @@ class DetectionLossCriterion(DetectorCriterion):
             if all_boxes is not None
             else (None,) * count
         )
-        for level, student, teacher, scale, level_boxes in zip(
-            pair.levels, pair.student, pair.teacher, pair.spatial_scales, per_level_boxes
+        for level, student, teacher, scale, level_item in zip(
+            pair.levels, pair.student, pair.teacher, pair.spatial_scales, per_level_items
         ):
-            level_count = 0 if level_boxes is None else int(level_boxes.shape[0])
+            level_count = 0 if level_item is None else int(level_item[0].shape[0])
             metrics[f"color_objects_{level}"] = level_count
             if level_count == 0:
                 loss = _zero_with_grad(student)
                 actives.append(False)
             else:
+                level_boxes, level_roi_weights = level_item
                 student_rois = roi_align(
                     student, level_boxes, output_size=grid_size, spatial_scale=scale,
                     sampling_ratio=-1, aligned=True,
@@ -360,9 +470,10 @@ class DetectionLossCriterion(DetectorCriterion):
                     teacher_norm = F.normalize(teacher_rois, dim=1, eps=1e-6)
                 student_norm = F.normalize(student_rois, dim=1, eps=1e-6)
                 if metric == "cosine":
-                    loss = (1.0 - (student_norm * teacher_norm).sum(dim=1)).mean()
+                    per_roi = (1.0 - (student_norm * teacher_norm).sum(dim=1)).mean(dim=(1, 2))
                 else:
-                    loss = F.l1_loss(student_norm, teacher_norm)
+                    per_roi = (student_norm - teacher_norm).abs().mean(dim=(1, 2, 3))
+                loss = (per_roi * level_roi_weights).sum() / level_roi_weights.sum().clamp_min(1e-6)
                 actives.append(True)
             losses.append(loss)
             metrics[f"color_loss_{level}"] = loss.detach()
@@ -470,17 +581,20 @@ class DetectionLossCriterion(DetectorCriterion):
                 continue
 
             selected_boxes = student.boxes[image_selected].detach()
+            teacher_labels = (
+                teacher.class_logits.detach().sigmoid().argmax(dim=1)[image_selected]
+            )
             pairwise_iou = _pairwise_iou_xyxy(selected_boxes)
             pairwise_iou.fill_diagonal_(0.0)
+            if self.uhl_class_aware:
+                same_class = teacher_labels[:, None] == teacher_labels[None, :]
+                pairwise_iou = pairwise_iou * same_class.to(pairwise_iou.dtype)
             max_iou = pairwise_iou.max(dim=1).values
             overlapping = max_iou > 0
             if not overlapping.any():
                 continue
 
             selected_logits = student.class_logits[image_selected]
-            teacher_labels = (
-                teacher.class_logits.detach().sigmoid().argmax(dim=1)[image_selected]
-            )
             image_targets = torch.zeros_like(selected_logits)
             image_targets[overlapping, teacher_labels[overlapping]] = max_iou[
                 overlapping
@@ -610,6 +724,7 @@ class DetectionLossCriterion(DetectorCriterion):
 
 __all__ = [
     "DetectionLossCriterion",
+    "extract_pseudo_feature_targets",
     "select_distillation_masks",
     "_hm_focal_elementwise",
     "_iou_loss_xyxy",

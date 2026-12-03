@@ -322,8 +322,8 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
             tuple(predictions), context=context, sample_ids=resolved_ids
         )
 
-    def prepare_color_consistency(self, student, teacher, *, levels):
-        """Expose corresponding P3-P5 features and GT without computing loss."""
+    def prepare_color_consistency(self, student, teacher, *, levels, targets=None):
+        """Expose corresponding P3-P5 features and object boxes without computing loss."""
         s_context, t_context = student.context, teacher.context
         if not isinstance(s_context, FCOSAdapterContext) or not isinstance(t_context, FCOSAdapterContext):
             raise ValueError("color consistency requires FCOS contexts")
@@ -335,8 +335,11 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
             or s_context.transformed_images.tensors.shape != t_context.transformed_images.tensors.shape
         ):
             raise ValueError("color consistency requires the same image sizes and resize")
-        if s_context.transformed_targets is None:
-            raise ValueError("color consistency requires source GT")
+        resolved_targets = s_context.transformed_targets if targets is None else tuple(targets)
+        if resolved_targets is None:
+            raise ValueError("color consistency requires source GT or explicit targets")
+        if len(resolved_targets) != len(s_context.transformed_image_sizes):
+            raise ValueError("color consistency targets must match batch size")
         indices = {"p3": 0, "p4": 1, "p5": 2}
         if not levels or any(level not in indices for level in levels):
             raise ValueError("color consistency supports P3-P5")
@@ -345,7 +348,7 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
         return ObjectFeaturePair(
             tuple(s_context.features[indices[level]] for level in levels),
             tuple(t_context.features[indices[level]].detach() for level in levels),
-            s_context.transformed_targets,
+            resolved_targets,
             tuple(1.0 / (8 * 2 ** indices[level]) for level in levels),
             tuple(levels),
         )

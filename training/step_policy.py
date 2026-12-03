@@ -28,6 +28,7 @@ class StepPlan:
     bridge_stage: int | None = None
     domain_ratio: tuple[float, ...] | None = None
     feature_consistency_weight: float = 0.0
+    feature_consistency_teacher: str | None = None
     teacher_distill_weights: tuple[float, ...] = ()
     privileged_rgb_distillation: DistillationSettings | None = None
     privileged_rgb_distill_weight: float = 0.0
@@ -238,22 +239,28 @@ def resolve_step(
         distillation = ()
         teacher_distill_weights = ()
     feature_consistency_weight = 0.0
-    if (
-        config.workflow != "rgb_baseline"
-        and teachers_ready
-        and "rgb" in configured_names
-        and source == "rgb"
-        and route.use_gt
-    ):
-        if config.workflow == "gan_bridge":
-            stage_scale = 1.0 if stage < 4 else config.loss.feature_consistency_stage5_scale
-            if stage_scale > 0.0:
-                if domain == "saga" and student_alpha is not None and student_alpha < 1.0:
-                    feature_consistency_weight = config.loss.color_consistency_weight * stage_scale
-                elif domain == "ir_gan":
-                    feature_consistency_weight = config.loss.gan_feature_consistency_weight * stage_scale
-        elif student_alpha is not None and student_alpha < 1.0:
-            feature_consistency_weight = config.loss.color_consistency_weight
+    feature_consistency_teacher = None
+    if config.workflow != "rgb_baseline" and teachers_ready:
+        if "rgb" in configured_names and source == "rgb" and route.use_gt:
+            if config.workflow == "gan_bridge":
+                stage_scale = 1.0 if stage < 4 else config.loss.feature_consistency_stage5_scale
+                if stage_scale > 0.0:
+                    if domain == "saga" and student_alpha is not None and student_alpha < 1.0:
+                        feature_consistency_weight = config.loss.color_consistency_weight * stage_scale
+                    elif domain == "ir_gan":
+                        feature_consistency_weight = config.loss.gan_feature_consistency_weight * stage_scale
+            elif student_alpha is not None and student_alpha < 1.0:
+                feature_consistency_weight = config.loss.color_consistency_weight
+            if feature_consistency_weight > 0.0:
+                feature_consistency_teacher = "rgb"
+        elif (
+            config.workflow == "gan_bridge"
+            and domain == "ir_real"
+            and "ir" in configured_names
+            and config.loss.ir_real_feature_consistency_weight > 0.0
+        ):
+            feature_consistency_weight = config.loss.ir_real_feature_consistency_weight
+            feature_consistency_teacher = "ir"
 
     if config.workflow == "gan_bridge" and stage == 0:
         ema_target = "rgb" if "rgb" in ready_after else None
@@ -278,6 +285,7 @@ def resolve_step(
         bridge_stage=stage,
         domain_ratio=domain_ratio,
         feature_consistency_weight=feature_consistency_weight,
+        feature_consistency_teacher=feature_consistency_teacher,
         teacher_distill_weights=teacher_distill_weights,
         privileged_rgb_distillation=privileged_rgb_distillation,
         privileged_rgb_distill_weight=privileged_rgb_distill_weight,

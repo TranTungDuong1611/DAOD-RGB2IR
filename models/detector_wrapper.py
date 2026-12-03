@@ -122,10 +122,15 @@ class DetectorWrapper(nn.Module):
         canonical_scale: float | None = None,
         grid_size: int | None = None,
         metric: str | None = None,
+        class_weights=None,
+        targets=None,
     ) -> CriterionResult:
         """Prepare feature correspondence; the criterion owns every loss operation."""
+        prep_kwargs = {"levels": levels}
+        if targets is not None:
+            prep_kwargs["targets"] = targets
         pair = self.adapter.prepare_color_consistency(
-            student_output, teacher_output, levels=levels,
+            student_output, teacher_output, **prep_kwargs,
         )
         kwargs = {"level_weights": level_weights}
         if assignment is not None:
@@ -136,6 +141,8 @@ class DetectorWrapper(nn.Module):
             kwargs["grid_size"] = grid_size
         if metric is not None:
             kwargs["metric"] = metric
+        if class_weights is not None:
+            kwargs["class_weights"] = class_weights
         return self.criterion.color_consistency(pair, **kwargs)
 
     def forward(

@@ -19,9 +19,9 @@ from config import (
 )
 from data.augmentations import StudentAugmentor
 from example_flir import build_training_config, parse_args
-from loss.detection_criterion import DetectionLossCriterion
+from loss.detection_criterion import DetectionLossCriterion, extract_pseudo_feature_targets
 from models import fcos_models
-from models.detector_adapter import ObjectFeaturePair
+from models.detector_adapter import ObjectFeaturePair, Predictions
 from models.detector_wrapper import DetectorWrapper
 from models.fcos_models import build_fcos_trio
 from scheduler import BridgeDomainScheduler, CurriculumScheduler
@@ -222,6 +222,18 @@ def test_no_valid_objects_produces_finite_zero_with_student_gradient():
     {"color_consistency_grid_size": 1.5},
     {"color_consistency_grid_size": True},
     {"color_consistency_metric": "l2"},
+    {"uhl_class_aware": 1},
+    {"ir_real_feature_consistency_weight": -0.1},
+    {"ir_real_feature_consistency_weight": float("nan")},
+    {"ir_real_feature_consistency_weight": True},
+    {"ir_real_fc_score_thresh": -0.05},
+    {"ir_real_fc_score_thresh": 1.1},
+    {"ir_real_fc_score_thresh": True},
+    {"color_consistency_class_weights": ()},
+    {"color_consistency_class_weights": (1.0, 0.0, 2.0)},
+    {"color_consistency_class_weights": (1.0, -1.0, 2.0)},
+    {"color_consistency_class_weights": (1.0, float("inf"), 2.0)},
+    {"color_consistency_class_weights": (1.0, True, 2.0)},
 ])
 def test_loss_config_rejects_invalid_feature_consistency_settings(kwargs):
     with pytest.raises(ValueError):
@@ -281,30 +293,30 @@ def test_curriculum_policy_only_enables_color_on_source_appearance_routes(step, 
     (1, "rgb", 0.5, 0.0),
     (1, "saga", 0.5, 0.5),
     (1, "ir_gan", 0.5, 0.25),
-    # Stage 3 -> intermediate=0.5, ir_gan=0.25, rgb/ir_real=0
+    # Stage 3 -> intermediate=0.5, ir_gan=0.25, ir_real=0.15, rgb=0
     (2, "rgb", 0.5, 0.0),
     (2, "saga", 0.5, 0.5),
     (2, "ir_gan", 0.5, 0.25),
-    (2, "ir_real", 0.5, 0.0),
-    # Stage 4 -> intermediate=0.5, ir_gan=0.25, rgb/ir_real=0
+    (2, "ir_real", 0.5, 0.15),
+    # Stage 4 -> intermediate=0.5, ir_gan=0.25, ir_real=0.15
     (3, "saga", 0.5, 0.5),
     (3, "ir_gan", 0.5, 0.25),
-    (3, "ir_real", 0.5, 0.0),
-    # Stage 5 (default scale=0.5) -> intermediate=0.25, ir_gan=0.125, rgb/ir_real=0
+    (3, "ir_real", 0.5, 0.15),
+    # Stage 5 (default scale=0.5) -> intermediate=0.25, ir_gan=0.125, ir_real=0.15 (unscaled), rgb=0
     (4, "rgb", 0.5, 0.0),
     (4, "saga", 0.5, 0.25),
     (4, "ir_gan", 0.5, 0.125),
-    (4, "ir_real", 0.5, 0.0),
-    # Stage 5 (scale=0.0 disables FC) -> all 0
+    (4, "ir_real", 0.5, 0.15),
+    # Stage 5 (scale=0.0 disables RGB-ref FC; ir_real FC remains active via its own weight)
     (4, "rgb", 0.0, 0.0),
     (4, "saga", 0.0, 0.0),
     (4, "ir_gan", 0.0, 0.0),
-    (4, "ir_real", 0.0, 0.0),
-    # Stage 5 (scale=1.0 keeps full weights) -> intermediate=0.5, ir_gan=0.25, rgb/ir_real=0
+    (4, "ir_real", 0.0, 0.15),
+    # Stage 5 (scale=1.0 keeps full weights) -> intermediate=0.5, ir_gan=0.25, ir_real=0.15, rgb=0
     (4, "rgb", 1.0, 0.0),
     (4, "saga", 1.0, 0.5),
     (4, "ir_gan", 1.0, 0.25),
-    (4, "ir_real", 1.0, 0.0),
+    (4, "ir_real", 1.0, 0.15),
 ])
 def test_gan_bridge_policy_applies_feature_consistency_per_stage_and_domain(
     stage_idx, domain, stage5_scale, expected_weight,
@@ -337,6 +349,9 @@ def _make_real_fcos_bridge_trainer(
     stage5_scale: float = 0.5,
     color_weight: float = 0.5,
     gan_fc_weight: float = 0.25,
+    ir_real_fc_weight: float = 0.15,
+    ir_real_fc_score_thresh: float = 0.40,
+    mic_prob: float = 0.0,
 ):
     row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
     schedule = TeacherSchedule(phase1=(1.0, 0.0), phase2=(1.0, 0.0), phase3=(1.0, 0.0), phase4=(1.0, 0.0))
@@ -350,13 +365,16 @@ def _make_real_fcos_bridge_trainer(
         loss=LossConfig(
             color_consistency_weight=color_weight,
             gan_feature_consistency_weight=gan_fc_weight,
+            ir_real_feature_consistency_weight=ir_real_fc_weight,
+            ir_real_fc_score_thresh=ir_real_fc_score_thresh,
             feature_consistency_stage5_scale=stage5_scale,
         ),
         randommono_clahe_bezier=RandomMonoCLAHEBezierConfig(
             clahe_clip_limit=0.0, clahe_strength=0.0, bezier_prob=0.0,
         ),
         aug=AugConfig(
-            hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0, mic_prob=0.0,
+            hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0,
+            mic_prob=mic_prob, mic_patch_size=8 if mic_prob > 0.0 else 32,
         ),
     )
     config.distill.rgb_teacher = schedule
@@ -365,7 +383,7 @@ def _make_real_fcos_bridge_trainer(
     with mock.patch("models.fcos_models.build_fcos_model", return_value=student):
         student, rgb_teacher, ir_teacher = build_fcos_trio(config)
     rgb_images = torch.rand(1, 3, 32, 48)
-    ir_images = torch.full((1, 3, 32, 48), 0.35)
+    ir_images = torch.rand(1, 3, 32, 48) if mic_prob > 0.0 else torch.full((1, 3, 32, 48), 0.35)
     targets = [{"boxes": torch.tensor([[4.0, 4.0, 22.0, 24.0]]), "labels": torch.tensor([0]), "stem": "src"}]
     data_flow = RouteDataFlow(
         [(rgb_images, targets, ("src",))],
@@ -476,13 +494,13 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
         assert logs["loss_color_consistency"] > 0.0
         assert "loss_kd_cls_rgb_priv" in logs
 
-    # Zero scale disables FC in Stage 5 across all domains, while decoupled privileged RGB KD still works.
+    # Zero scale disables RGB-reference FC in Stage 5, while ir_real FC stays governed by its own weight.
     for domain in ("saga", "ir_gan", "ir_real"):
         trainer, rgb_images, ir_images = _make_real_fcos_bridge_trainer(domain, stage_idx=4, stage5_scale=0.0)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
             logs = trainer.train_one_iteration()
         if domain == "ir_real":
-            # Dual-Teacher KD on ir_real forwards both ir_teacher and rgb_teacher on clean ir_images (no FC).
+            # Dual-Teacher KD + ir_real MIC FC reuses ir_teacher forward (still exactly 2 teacher forwards).
             assert fwd.call_count == 2
             assert fwd.call_args_list[0].args[0] is trainer.ir_teacher
             assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
@@ -491,6 +509,8 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
             assert logs["ema_target"] == "ir"
             assert logs["teacher_names"] == "ir,rgb"
             assert "loss_kd_cls_ir" in logs and "loss_kd_cls_rgb" in logs
+            assert logs["feature_consistency_weight"] == 0.15
+            assert "loss_color_consistency" in logs
             assert trainer.ema_updates == {"rgb": 0, "ir": 1}
             assert all(p.grad is None for p in trainer.rgb_teacher.parameters())
             assert all(p.grad is None for p in trainer.ir_teacher.parameters())
@@ -501,8 +521,8 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
             assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
             torch.testing.assert_close(fwd.call_args_list[1].args[1], rgb_images)
             assert "loss_kd_cls_rgb_priv" in logs
-        assert logs["feature_consistency_weight"] == 0.0
-        assert "loss_color_consistency" not in logs
+            assert logs["feature_consistency_weight"] == 0.0
+            assert "loss_color_consistency" not in logs
 
     # Disabling both FC (stage5_scale=0.0) and privileged RGB KD leaves only a single ir_teacher forward.
     for domain in ("saga", "ir_gan"):
@@ -549,10 +569,149 @@ def test_loss_config_rejects_invalid_stage5_scale():
             LossConfig(feature_consistency_stage5_scale=bad)
 
 
+def test_color_consistency_class_weights_and_confidence_scores():
+    # Two separated P3 boxes in the same image: left region matches teacher (loss=0), right orthogonal (loss=1).
+    s = torch.zeros(1, 2, 16, 16)
+    t = torch.zeros(1, 2, 16, 16)
+    s[:, 0, :, :8] = 1.0
+    t[:, 0, :, :8] = 1.0  # car box -> identical direction (cosine=0)
+    s[:, 0, :, 8:] = 1.0
+    t[:, 1, :, 8:] = 1.0  # bicycle box -> orthogonal (cosine=1)
+    boxes = torch.tensor([[0.0, 0.0, 48.0, 48.0], [80.0, 0.0, 128.0, 48.0]])
+    labels = torch.tensor([1, 2])  # car=1, bicycle=2
+
+    pair = ObjectFeaturePair(
+        (s.clone().requires_grad_(),),
+        (t.clone().requires_grad_(),),
+        ({"boxes": boxes, "labels": labels},),
+        (1 / 8,),
+        ("p3",),
+    )
+    # Class weights (1, 1, 2) -> (1*0 + 2*1) / (1 + 2) = 2/3.
+    res = DetectionLossCriterion().color_consistency(
+        pair, level_weights=(1.0,), grid_size=3, metric="cosine", class_weights=(1.0, 1.0, 2.0),
+    )
+    torch.testing.assert_close(res.losses["loss_color_consistency"], torch.tensor(2.0 / 3.0))
+    res.losses["loss_color_consistency"].backward()
+    assert pair.student[0].grad.abs().sum() > 0
+    assert pair.teacher[0].grad is None
+
+    # Combine class_weights with per-ROI confidence scores: car w=1*0.8=0.8, bicycle w=2*0.4=0.8 -> 0.5.
+    pair_scored = ObjectFeaturePair(
+        (s.clone().requires_grad_(),),
+        (t.clone(),),
+        ({"boxes": boxes, "labels": labels, "scores": torch.tensor([0.8, 0.4])},),
+        (1 / 8,),
+        ("p3",),
+    )
+    res_scored = DetectionLossCriterion().color_consistency(
+        pair_scored, level_weights=(1.0,), grid_size=3, metric="cosine", class_weights=(1.0, 1.0, 2.0),
+    )
+    torch.testing.assert_close(res_scored.losses["loss_color_consistency"], torch.tensor(0.5))
+
+    # Out-of-range label raises clearly.
+    bad_pair = ObjectFeaturePair(
+        (s.clone(),),
+        (t.clone(),),
+        ({"boxes": boxes, "labels": torch.tensor([0, 5])},),
+        (1 / 8,),
+        ("p3",),
+    )
+    with pytest.raises(ValueError, match="out of range"):
+        DetectionLossCriterion().color_consistency(bad_pair, level_weights=(1.0,), class_weights=(1.0, 1.0, 2.0))
+
+
+def test_extract_pseudo_feature_targets_filters_clamps_nms_and_handles_empty():
+    # 5 anchors on image 0 (size 100x100):
+    # 0: high-score car [10,10,50,50], HM=0.80 -> kept
+    # 1: overlapping duplicate car [12,12,52,52], HM=0.60 -> suppressed by NMS
+    # 2: overlapping bicycle [10,10,50,50], HM=0.33 >= 0.40*0.75=0.30 -> kept (different class!)
+    # 3: sub-threshold car [60,60,90,90], HM=0.35 < 0.40*1.0 -> filtered
+    # 4: tiny out-of-bounds person [-5,-5,2,2] clamped to [0,0,2,2] (< 4px) -> filtered
+    probs = torch.tensor([
+        [0.01, 0.80, 0.01],
+        [0.01, 0.60, 0.01],
+        [0.01, 0.01, 0.33],
+        [0.01, 0.35, 0.01],
+        [0.90, 0.01, 0.01],
+    ])
+    boxes = torch.tensor([
+        [10.0, 10.0, 50.0, 50.0],
+        [12.0, 12.0, 52.0, 52.0],
+        [10.0, 10.0, 50.0, 50.0],
+        [60.0, 60.0, 90.0, 90.0],
+        [-5.0, -5.0, 2.0, 2.0],
+    ])
+    pred0 = Predictions(torch.logit(probs), boxes, torch.full((5,), 10.0))  # quality ~ 1.0
+    # Image 1: all low scores -> empty target
+    pred1 = Predictions(torch.full((2, 3), -5.0), torch.tensor([[0.0, 0.0, 20.0, 20.0], [20.0, 20.0, 40.0, 40.0]]), torch.full((2,), -5.0))
+    targets = extract_pseudo_feature_targets(
+        (pred0, pred1),
+        ((100, 100), (100, 100)),
+        hm_alpha=1.0,
+        hm_beta=0.0,
+        score_thresh=0.40,
+        class_min_hm_scales=(0.9, 1.0, 0.75),
+    )
+    assert len(targets) == 2
+    assert targets[0]["labels"].tolist() == [1, 2]
+    assert targets[0]["boxes"].shape == (2, 4)
+    torch.testing.assert_close(targets[0]["scores"], torch.tensor([0.80, 0.33]), atol=1e-4, rtol=0)
+    assert targets[1]["boxes"].shape == (0, 4)
+    assert targets[1]["labels"].shape == (0,)
+    assert targets[1]["scores"].shape == (0,)
+
+
+def test_ir_real_cross_view_fc_reuses_ir_teacher_zero_extra_forwards_and_toggles_cleanly():
+    # Active ir_real FC with MIC enabled: reuses ir_teacher forward (2 teacher forwards total: ir + rgb KD).
+    torch.manual_seed(31)
+    trainer, _, ir_images = _make_real_fcos_bridge_trainer(
+        "ir_real", stage_idx=4, ir_real_fc_weight=0.15, ir_real_fc_score_thresh=0.40, mic_prob=1.0,
+    )
+    # Give the frozen ir_teacher confident logits and non-degenerate box deltas so default thresh=0.40 selects ROIs.
+    with torch.no_grad():
+        trainer.ir_teacher.adapter.detector.head.classification_head.cls_logits.bias.fill_(1.0)
+        trainer.ir_teacher.adapter.detector.head.quality_predictor.bias.fill_(1.0)
+        trainer.ir_teacher.adapter.detector.head.regression_head.bbox_reg.bias.fill_(2.0)
+    with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
+        logs = trainer.train_one_iteration()
+    assert fwd.call_count == 2
+    assert fwd.call_args_list[0].args[0] is trainer.ir_teacher
+    assert fwd.call_args_list[1].args[0] is trainer.rgb_teacher
+    torch.testing.assert_close(fwd.call_args_list[0].args[1], ir_images)
+    assert logs["feature_consistency_weight"] == 0.15
+    assert "loss_color_consistency" in logs
+    assert logs["color_objects"] >= 1
+    assert logs["loss_color_consistency"] > 0.0
+    assert trainer.ema_updates == {"rgb": 0, "ir": 1}
+    assert all(p.grad is None for p in trainer.ir_teacher.parameters())
+    assert all(p.grad is None for p in trainer.rgb_teacher.parameters())
+
+    # Very high threshold yields 0 pseudo-boxes -> safe finite zero loss.
+    trainer_empty, _, _ = _make_real_fcos_bridge_trainer(
+        "ir_real", stage_idx=4, ir_real_fc_weight=0.15, ir_real_fc_score_thresh=0.999, mic_prob=1.0,
+    )
+    logs_empty = trainer_empty.train_one_iteration()
+    assert logs_empty["color_objects"] == 0
+    assert logs_empty["loss_color_consistency"] == 0.0
+
+    # Setting ir_real_feature_consistency_weight=0.0 disables ir_real FC cleanly.
+    trainer_off, _, _ = _make_real_fcos_bridge_trainer(
+        "ir_real", stage_idx=4, ir_real_fc_weight=0.0, mic_prob=1.0,
+    )
+    logs_off = trainer_off.train_one_iteration()
+    assert logs_off["feature_consistency_weight"] == 0.0
+    assert "loss_color_consistency" not in logs_off
+
+
 def test_cli_parses_feature_consistency_options():
     default_loss = build_training_config(parse_args(["--data_root", "synthetic"])).loss
+    assert default_loss.uhl_class_aware is True
     assert default_loss.color_consistency_weight == 0.5
     assert default_loss.gan_feature_consistency_weight == 0.25
+    assert default_loss.ir_real_feature_consistency_weight == 0.15
+    assert default_loss.ir_real_fc_score_thresh == 0.40
+    assert default_loss.color_consistency_class_weights == (1.0, 1.0, 2.0)
     assert default_loss.color_consistency_assignment == "fpn_canonical"
     assert default_loss.color_consistency_canonical_scale == 112.0
     assert default_loss.color_consistency_grid_size == 3
@@ -560,22 +719,30 @@ def test_cli_parses_feature_consistency_options():
 
     args = parse_args([
         "--data_root", "synthetic",
+        "--no-uhl-class-aware",
         "--color-consistency-weight", "0.2",
         "--gan-feature-consistency-weight", "0.08",
+        "--ir-real-feature-consistency-weight", "0.2",
+        "--ir-real-fc-score-thresh", "0.35",
         "--feature-consistency-stage5-scale", "0.25",
         "--color-consistency-levels", "p3", "p4",
         "--color-consistency-level-weights", "2", "1",
+        "--color-consistency-class-weights", "1.0", "1.0", "2.5",
         "--color-consistency-assignment", "all",
         "--color-consistency-canonical-scale", "128",
         "--color-consistency-grid-size", "1",
         "--color-consistency-metric", "l1",
     ])
     loss = build_training_config(args).loss
+    assert loss.uhl_class_aware is False
     assert loss.color_consistency_weight == 0.2
     assert loss.gan_feature_consistency_weight == 0.08
+    assert loss.ir_real_feature_consistency_weight == 0.2
+    assert loss.ir_real_fc_score_thresh == 0.35
     assert loss.feature_consistency_stage5_scale == 0.25
     assert loss.color_consistency_levels == ("p3", "p4")
     assert loss.color_consistency_level_weights == (2.0, 1.0)
+    assert loss.color_consistency_class_weights == (1.0, 1.0, 2.5)
     assert loss.color_consistency_assignment == "all"
     assert loss.color_consistency_canonical_scale == 128.0
     assert loss.color_consistency_grid_size == 1

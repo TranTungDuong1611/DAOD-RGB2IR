@@ -107,11 +107,15 @@ def build_training_config(args) -> TrainingConfig:
         ema=EMAConfig(alpha=args.ema_alpha, start_steps=args.ema_start),
         loss=LossConfig(
             sup_box_loss_type=args.sup_box_loss_type,
+            uhl_class_aware=args.uhl_class_aware,
             color_consistency_weight=args.color_consistency_weight,
             gan_feature_consistency_weight=args.gan_feature_consistency_weight,
+            ir_real_feature_consistency_weight=args.ir_real_feature_consistency_weight,
+            ir_real_fc_score_thresh=args.ir_real_fc_score_thresh,
             feature_consistency_stage5_scale=args.feature_consistency_stage5_scale,
             color_consistency_levels=tuple(args.color_consistency_levels),
             color_consistency_level_weights=tuple(args.color_consistency_level_weights),
+            color_consistency_class_weights=tuple(args.color_consistency_class_weights),
             color_consistency_assignment=args.color_consistency_assignment,
             color_consistency_canonical_scale=args.color_consistency_canonical_scale,
             color_consistency_grid_size=args.color_consistency_grid_size,
@@ -409,12 +413,28 @@ def parse_args(argv=None):
         help="LVIS Repeat Factor Sampling threshold for labeled RGB source loader (0 disables)",
     )
     parser.add_argument(
+        "--uhl-class-aware",
+        action=argparse.BooleanOptionalAction,
+        default=defaults.loss.uhl_class_aware,
+        help="Restrict KD UHL pairwise overlap to same-class teacher predictions",
+    )
+    parser.add_argument(
         "--color-consistency-weight", type=float, default=defaults.loss.color_consistency_weight,
         help="Object feature consistency weight on intermediate views; 0 disables it",
     )
     parser.add_argument(
         "--gan-feature-consistency-weight", type=float, default=defaults.loss.gan_feature_consistency_weight,
         help="Object feature consistency weight on ir_gan views toward RGB teacher; 0 disables it",
+    )
+    parser.add_argument(
+        "--ir-real-feature-consistency-weight", type=float,
+        default=defaults.loss.ir_real_feature_consistency_weight,
+        help="Cross-view feature consistency weight on unlabeled ir_real toward IR teacher; 0 disables it",
+    )
+    parser.add_argument(
+        "--ir-real-fc-score-thresh", type=float,
+        default=defaults.loss.ir_real_fc_score_thresh,
+        help="Base HM score threshold for NMS pseudo-box extraction on ir_real feature consistency",
     )
     parser.add_argument(
         "--feature-consistency-stage5-scale", type=float,
@@ -428,6 +448,11 @@ def parse_args(argv=None):
     parser.add_argument(
         "--color-consistency-level-weights", type=float, nargs="+",
         default=defaults.loss.color_consistency_level_weights,
+    )
+    parser.add_argument(
+        "--color-consistency-class-weights", type=float, nargs="+",
+        default=defaults.loss.color_consistency_class_weights,
+        help="Per-class ROI weights for (person, car, bicycle) object feature consistency",
     )
     parser.add_argument(
         "--color-consistency-assignment", choices=("fpn_canonical", "all"),

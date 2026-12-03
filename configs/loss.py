@@ -23,11 +23,15 @@ class LossConfig:
     weight_deltas: float = 1.0
     weight_quality: float = 1.0
     weight_uhl: float = 1.0
+    uhl_class_aware: bool = True
     color_consistency_weight: float = 0.5
     gan_feature_consistency_weight: float = 0.25
+    ir_real_feature_consistency_weight: float = 0.15
+    ir_real_fc_score_thresh: float = 0.40
     feature_consistency_stage5_scale: float = 0.5
     color_consistency_levels: Tuple[str, ...] = ("p3", "p4", "p5")
     color_consistency_level_weights: Tuple[float, ...] = (1.0, 1.0, 1.0)
+    color_consistency_class_weights: Tuple[float, ...] = (1.0, 1.0, 2.0)
     color_consistency_assignment: str = "fpn_canonical"
     color_consistency_canonical_scale: float = 112.0
     color_consistency_grid_size: int = 3
@@ -52,19 +56,40 @@ class LossConfig:
     def __post_init__(self):
         self.color_consistency_levels = tuple(self.color_consistency_levels)
         self.color_consistency_level_weights = tuple(self.color_consistency_level_weights)
+        self.color_consistency_class_weights = tuple(self.color_consistency_class_weights)
+        if not isinstance(self.uhl_class_aware, bool):
+            raise ValueError("uhl_class_aware must be a boolean")
         for name in (
             "sup_weight_cls",
             "sup_weight_box",
             "sup_weight_quality",
             "color_consistency_weight",
             "gan_feature_consistency_weight",
+            "ir_real_feature_consistency_weight",
             "feature_consistency_stage5_scale",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and non-negative")
+        if (
+            isinstance(self.ir_real_fc_score_thresh, bool)
+            or not math.isfinite(self.ir_real_fc_score_thresh)
+            or not 0.0 <= self.ir_real_fc_score_thresh <= 1.0
+        ):
+            raise ValueError("ir_real_fc_score_thresh must be finite and in [0, 1]")
         if self.sup_box_loss_type not in {"iou", "giou"}:
             raise ValueError("sup_box_loss_type must be 'iou' or 'giou'")
+        if (
+            not self.color_consistency_class_weights
+            or any(
+                isinstance(w, bool) or not math.isfinite(w) or w <= 0.0
+                for w in self.color_consistency_class_weights
+            )
+        ):
+            raise ValueError("color_consistency_class_weights must be non-empty positive finite values")
+        self.color_consistency_class_weights = tuple(
+            float(w) for w in self.color_consistency_class_weights
+        )
         levels = self.color_consistency_levels
         weights = self.color_consistency_level_weights
         if not levels or len(set(levels)) != len(levels) or any(level not in {"p3", "p4", "p5"} for level in levels):
