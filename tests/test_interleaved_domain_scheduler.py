@@ -56,7 +56,7 @@ class BridgeDomainSchedulerTests(unittest.TestCase):
         return scheduler_module.BridgeDomainScheduler(config, total_iters)
 
     def test_five_stages_mix_all_four_domains_at_the_requested_ratios(self):
-        schedule = self.build_scheduler()
+        schedule = self.build_scheduler(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0))
         counts = []
         for stage in range(5):
             domains = [schedule.get_next_domain(it) for it in range(stage * 20, (stage + 1) * 20)]
