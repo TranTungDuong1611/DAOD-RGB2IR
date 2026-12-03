@@ -74,6 +74,9 @@ def build_training_config(args) -> TrainingConfig:
             nms_thresh=args.nms_thresh,
             topk_candidates=args.topk_candidates,
             detections_per_img=args.detections_per_img,
+            domain_neck_enabled=args.domain_neck,
+            domain_neck_bottleneck_channels=args.domain_neck_bottleneck_channels,
+            domain_neck_se_reduction=args.domain_neck_se_reduction,
         ),
         # Teacher-specific KD selection schedules and shared distillation settings.
         distill=DistillConfig(
@@ -324,6 +327,25 @@ def parse_args(argv=None):
     parser.add_argument("--topk_candidates", type=int, default=defaults.model.topk_candidates)
     parser.add_argument("--detections_per_img", type=int, default=defaults.model.detections_per_img)
     parser.add_argument("--trainable_backbone_layers", type=int, default=defaults.model.trainable_backbone_layers)
+    parser.add_argument(
+        "--domain-neck",
+        dest="domain_neck",
+        action=argparse.BooleanOptionalAction,
+        default=defaults.model.domain_neck_enabled,
+        help="Enable post-FPN identity-skip domain SE residual neck (RGB/IR adapters)",
+    )
+    parser.add_argument(
+        "--domain-neck-bottleneck-channels",
+        type=int,
+        default=defaults.model.domain_neck_bottleneck_channels,
+        help="Bottleneck channels inside each per-level DomainBottleneck",
+    )
+    parser.add_argument(
+        "--domain-neck-se-reduction",
+        type=int,
+        default=defaults.model.domain_neck_se_reduction,
+        help="Channel reduction ratio for per-domain SE blocks in DomainResidualNeck",
+    )
     parser.add_argument(
         "--weights",
         choices=("DEFAULT", "none"),

@@ -188,13 +188,17 @@ def _build_loader(data_root: str, domain: str, batch_size: int, workers: int, de
                         generator=torch.Generator().manual_seed(settings.seed))
 
 
-def _collect(model, loader, device: torch.device):
+def _collect(model, loader, device: torch.device, *, domain: str = "ir"):
     predictions = []
     targets = []
+    supports_domain = getattr(getattr(model, "adapter", None), "supports_domain_routing", False)
     with torch.inference_mode():
         for batch_index, (images, batch_targets, sample_ids) in enumerate(loader, start=1):
             images = images.to(device, non_blocking=True)
-            output = model(images, sample_ids=sample_ids)
+            call_kwargs = {"sample_ids": sample_ids}
+            if supports_domain:
+                call_kwargs["domain"] = domain
+            output = model(images, **call_kwargs)
             predictions.extend(
                 {key: value.detach().cpu() for key, value in item.items()}
                 for item in output
@@ -221,8 +225,9 @@ def _evaluate_loaded_model(
     coco_cls,
     coco_eval_cls,
     model_key: str,
+    eval_domain: str = "ir",
 ) -> dict[str, float]:
-    predictions, targets = _collect(model, loader, device)
+    predictions, targets = _collect(model, loader, device, domain=eval_domain)
     dataset, detections = build_coco_inputs(predictions, targets, class_names)
 
     coco_gt = coco_cls()
@@ -296,6 +301,7 @@ def evaluate(args) -> dict:
             "COCO evaluation: checkpoint=%s model_key=%s domain=%s images=%d device=%s",
             args.checkpoint, model_key, args.domain.upper(), len(loader.dataset), device,
         )
+        eval_domain = "rgb" if (args.domain == "rgb" or model_key == "rgb_teacher") else "ir"
         result = _evaluate_loaded_model(
             model,
             class_names,
@@ -304,6 +310,7 @@ def evaluate(args) -> dict:
             coco_cls=COCO,
             coco_eval_cls=COCOeval,
             model_key=model_key,
+            eval_domain=eval_domain,
         )
     elif model_key in MODEL_KEY_GROUPS:
         checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
@@ -332,6 +339,7 @@ def evaluate(args) -> dict:
                 key,
                 checkpoint_path=args.checkpoint,
             )
+            eval_domain = "rgb" if (args.domain == "rgb" or key == "rgb_teacher") else "ir"
             result[key] = _evaluate_loaded_model(
                 model,
                 class_names,
@@ -340,6 +348,7 @@ def evaluate(args) -> dict:
                 coco_cls=COCO,
                 coco_eval_cls=COCOeval,
                 model_key=key,
+                eval_domain=eval_domain,
             )
             del model
             if device.type == "cuda":

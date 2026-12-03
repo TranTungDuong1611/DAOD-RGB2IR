@@ -32,6 +32,9 @@ class StepPlan:
     teacher_distill_weights: tuple[float, ...] = ()
     privileged_rgb_distillation: DistillationSettings | None = None
     privileged_rgb_distill_weight: float = 0.0
+    student_neck_domain: str = "rgb"
+    teacher_neck_domains: tuple[str, ...] = ()
+    initialize_ir_neck: bool = False
 
     @property
     def color_consistency(self) -> bool:
@@ -75,6 +78,7 @@ class StepPlan:
             "distill_weight": self.distill_weight,
             "feature_consistency_weight": self.feature_consistency_weight,
             "privileged_rgb_weight": self.privileged_rgb_distill_weight,
+            "student_neck_domain": self.student_neck_domain,
         }
         if self.appearance_domain == "saga":
             metadata["saga_student_alpha"] = self.student_alpha
@@ -126,6 +130,7 @@ def resolve_step(
     *,
     ema_initialized: bool,
     initialized_teachers=None,
+    ir_neck_initialized: bool = True,
 ) -> StepPlan:
     """Select one route and resolve its policy without touching training objects.
 
@@ -267,6 +272,40 @@ def resolve_step(
     else:
         ema_target = route.ema_target if teachers_ready and route.ema_target in teacher_names else None
 
+    if config.workflow == "gan_bridge":
+        if stage == 0 or domain == "rgb":
+            student_neck_domain = "rgb"
+            teacher_neck_domains = tuple("rgb" for _ in distillation)
+        elif domain == "saga":
+            student_neck_domain = "ir"
+            teacher_neck_domains = tuple(
+                "rgb" if name == "rgb" and teacher_alpha == 1.0 else "ir"
+                for name, _ in distillation
+            )
+        elif domain == "ir_gan":
+            student_neck_domain = "ir"
+            teacher_neck_domains = tuple("ir" for _ in distillation)
+        else:
+            # ir_real: student and ir_teacher use IR neck; rgb_teacher keeps RGB anchor neck.
+            student_neck_domain = "ir"
+            teacher_neck_domains = tuple(
+                "ir" if name == "ir" else "rgb" for name, _ in distillation
+            )
+        initialize_ir_neck = bool(
+            config.model.domain_neck_enabled
+            and not ir_neck_initialized
+            and stage >= 1
+        )
+    else:
+        student_neck_domain = "ir" if source == "ir" else "rgb"
+        teacher_neck_domains = tuple(student_neck_domain for _ in distillation)
+        initialize_ir_neck = bool(
+            config.workflow == "curriculum"
+            and config.model.domain_neck_enabled
+            and not ir_neck_initialized
+            and phase is not Phase.PHASE1_RGB_WARMUP
+        )
+
     return StepPlan(
         step_name=step_name,
         phase=phase,
@@ -289,4 +328,7 @@ def resolve_step(
         teacher_distill_weights=teacher_distill_weights,
         privileged_rgb_distillation=privileged_rgb_distillation,
         privileged_rgb_distill_weight=privileged_rgb_distill_weight,
+        student_neck_domain=student_neck_domain,
+        teacher_neck_domains=teacher_neck_domains,
+        initialize_ir_neck=initialize_ir_neck,
     )

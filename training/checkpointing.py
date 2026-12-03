@@ -33,6 +33,7 @@ def save_checkpoint(trainer, filename: str) -> None:
         "ema_initialized": trainer.ema_initialized,
         "initialized_teachers": sorted(trainer.initialized_teachers),
         "ema_updates": dict(trainer.ema_updates),
+        "ir_neck_initialized": bool(getattr(trainer, "ir_neck_initialized", False)),
         "evaluation": None if evaluator is None else evaluator.state_dict(),
     }
     torch.save(payload, path)
@@ -88,6 +89,9 @@ def load_checkpoint(trainer, path: str) -> None:
             name: (fallback if name in trainer.initialized_teachers else 0)
             for name in ("rgb", "ir")
         }
+    trainer.ir_neck_initialized = bool(
+        checkpoint.get("ir_neck_initialized", trainer.ema_initialized)
+    )
     logger.info("Resumed from step %s", trainer.global_step)
 
 
