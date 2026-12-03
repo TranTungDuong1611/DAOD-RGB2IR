@@ -114,6 +114,17 @@ class KaggleNotebookTests(unittest.TestCase):
             SETTINGS["feature_consistency_stage5_scale"],
             defaults.loss.feature_consistency_stage5_scale,
         )
+        self.assertEqual(SETTINGS["ir_real_bg_neg_weight"], defaults.loss.ir_real_bg_neg_weight)
+        self.assertEqual(
+            SETTINGS["ir_real_bg_teacher_thresh"], defaults.loss.ir_real_bg_teacher_thresh
+        )
+        self.assertEqual(
+            SETTINGS["ir_real_bg_student_thresh"], defaults.loss.ir_real_bg_student_thresh
+        )
+        self.assertEqual(SETTINGS["ir_real_bg_max_ratio"], defaults.loss.ir_real_bg_max_ratio)
+        self.assertEqual(
+            SETTINGS["bridge_phase_fractions"], defaults.bridge_schedule.phase_fractions
+        )
         self.assertEqual(SETTINGS["color_consistency_levels"], defaults.loss.color_consistency_levels)
         self.assertEqual(SETTINGS["color_consistency_level_weights"], defaults.loss.color_consistency_level_weights)
         self.assertEqual(SETTINGS["color_consistency_assignment"], defaults.loss.color_consistency_assignment)
@@ -220,6 +231,11 @@ assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
 assert cfg.loss.color_consistency_weight == 0.5
 assert cfg.loss.gan_feature_consistency_weight == 0.25
 assert cfg.loss.feature_consistency_stage5_scale == 0.5
+assert cfg.loss.ir_real_bg_neg_weight == 0.5
+assert cfg.loss.ir_real_bg_teacher_thresh == 0.05
+assert cfg.loss.ir_real_bg_student_thresh == 0.10
+assert cfg.loss.ir_real_bg_max_ratio == 3.0
+assert cfg.bridge_schedule.phase_ends(cfg.total_iters) == (2000, 5500, 8000, 11000, 14000)
 assert cfg.loss.color_consistency_assignment == "fpn_canonical"
 assert cfg.loss.color_consistency_canonical_scale == 112.0
 assert cfg.loss.color_consistency_grid_size == 3
@@ -239,7 +255,7 @@ assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
 assert cfg.optimizer.min_lr_ratio == 0.25
-assert cfg.total_iters == 10000
+assert cfg.total_iters == 14000
 assert cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
 assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
@@ -354,6 +370,10 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "color_consistency_weight": 2.5,
             "gan_feature_consistency_weight": 1.25,
             "feature_consistency_stage5_scale": 0.75,
+            "ir_real_bg_neg_weight": 0.25,
+            "ir_real_bg_teacher_thresh": 0.03,
+            "ir_real_bg_student_thresh": 0.15,
+            "ir_real_bg_max_ratio": 2.5,
             "color_consistency_levels": ("p3", "p4"),
             "color_consistency_level_weights": (2.0, 1.0),
             "color_consistency_assignment": "all",
@@ -394,6 +414,10 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.color_consistency_weight, 2.5)
         self.assertEqual(cfg.loss.gan_feature_consistency_weight, 1.25)
         self.assertEqual(cfg.loss.feature_consistency_stage5_scale, 0.75)
+        self.assertEqual(cfg.loss.ir_real_bg_neg_weight, 0.25)
+        self.assertEqual(cfg.loss.ir_real_bg_teacher_thresh, 0.03)
+        self.assertEqual(cfg.loss.ir_real_bg_student_thresh, 0.15)
+        self.assertEqual(cfg.loss.ir_real_bg_max_ratio, 2.5)
         self.assertEqual(cfg.loss.color_consistency_levels, ("p3", "p4"))
         self.assertEqual(cfg.loss.color_consistency_level_weights, (2.0, 1.0))
         self.assertEqual(cfg.loss.color_consistency_assignment, "all")
