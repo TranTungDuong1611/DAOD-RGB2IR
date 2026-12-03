@@ -152,7 +152,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_10k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_uhl_ir_fc_10k",
         "total_iters": defaults.total_iters,
         "batch_size": defaults.loader.train.batch_size,
         "eval_batch_size": defaults.loader.eval.batch_size,
@@ -167,11 +167,15 @@ def build_default_settings(project_root=None):
         "clahe_strength": defaults.randommono_clahe_bezier.clahe_strength,
         "bezier_prob": defaults.randommono_clahe_bezier.bezier_prob,
         "bezier_invert_prob": defaults.randommono_clahe_bezier.bezier_invert_prob,
+        "uhl_class_aware": defaults.loss.uhl_class_aware,
         "color_consistency_weight": defaults.loss.color_consistency_weight,
         "gan_feature_consistency_weight": defaults.loss.gan_feature_consistency_weight,
+        "ir_real_feature_consistency_weight": defaults.loss.ir_real_feature_consistency_weight,
+        "ir_real_fc_score_thresh": defaults.loss.ir_real_fc_score_thresh,
         "feature_consistency_stage5_scale": defaults.loss.feature_consistency_stage5_scale,
         "color_consistency_levels": defaults.loss.color_consistency_levels,
         "color_consistency_level_weights": defaults.loss.color_consistency_level_weights,
+        "color_consistency_class_weights": defaults.loss.color_consistency_class_weights,
         "color_consistency_assignment": defaults.loss.color_consistency_assignment,
         "color_consistency_canonical_scale": defaults.loss.color_consistency_canonical_scale,
         "color_consistency_grid_size": defaults.loss.color_consistency_grid_size,
@@ -300,17 +304,17 @@ def build_notebook(project_root, output_path=None):
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/privileged-rgb-kd`.
+        Branch: `feat/uhl-class-fc-ir-real-fc`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
           Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
-        - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
+        - **Dual-Teacher KD on `ir_real` + Class-Aware UHL:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; `uhl_class_aware=True` prevents cross-class overlap penalties between riders (`person`) and `bicycle`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
         - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
-        - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
-          canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
+        - **Class-Weighted FPN Spatial Cosine Feature Consistency + `ir_real` MIC FC (0 extra forward passes):**
+          canonical FPN level assignment (`s0=112`), `3×3` ROIAlign, cosine distance, per-class ROI weights `(1.0, 1.0, 2.0)` for `(person, car, bicycle)`: `intermediate → T_rgb(rgb)` (`0.5`), `ir_gan → T_rgb(rgb)` (`0.25`, both `×0.5` in Stage 5), and unlabeled `ir_real(MIC) → T_ir(clean)` (`0.15` across Stages 3–5 on NMS-filtered pseudo-boxes `HM >= 0.40 * class_scale`, confidence-weighted).
         - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
@@ -338,7 +342,7 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` with Kaggle FLIR and F-LSeSim weights
+        Defaults match `feat/uhl-class-fc-ir-real-fc` with Kaggle FLIR and F-LSeSim weights
         (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
         Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
         modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
@@ -440,7 +444,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/privileged-rgb-kd",
+            "flir_base_ref": "feat/uhl-class-fc-ir-real-fc",
         },
         "cells": cells,
     }

@@ -38,9 +38,12 @@ def make_training_args(settings):
         "domain_sampling": "--domain-sampling",
         "color_consistency_weight": "--color-consistency-weight",
         "gan_feature_consistency_weight": "--gan-feature-consistency-weight",
+        "ir_real_feature_consistency_weight": "--ir-real-feature-consistency-weight",
+        "ir_real_fc_score_thresh": "--ir-real-fc-score-thresh",
         "feature_consistency_stage5_scale": "--feature-consistency-stage5-scale",
         "color_consistency_levels": "--color-consistency-levels",
         "color_consistency_level_weights": "--color-consistency-level-weights",
+        "color_consistency_class_weights": "--color-consistency-class-weights",
         "color_consistency_assignment": "--color-consistency-assignment",
         "color_consistency_canonical_scale": "--color-consistency-canonical-scale",
         "color_consistency_grid_size": "--color-consistency-grid-size",
@@ -89,6 +92,8 @@ def make_training_args(settings):
                 argv.extend(str(item) for item in value)
             else:
                 argv.append(str(value))
+    if "uhl_class_aware" in settings and settings["uhl_class_aware"] is not None:
+        argv.append("--uhl-class-aware" if settings["uhl_class_aware"] else "--no-uhl-class-aware")
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -269,11 +274,14 @@ def preflight(args, manifest=None):
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
         f"fc=(inter={config.loss.color_consistency_weight:g}, "
         f"gan={config.loss.gan_feature_consistency_weight:g}, "
+        f"ir_real={config.loss.ir_real_feature_consistency_weight:g}@{config.loss.ir_real_fc_score_thresh:g}, "
         f"stage5_scale={config.loss.feature_consistency_stage5_scale:g}, "
+        f"cls_w={config.loss.color_consistency_class_weights}, "
         f"assign={config.loss.color_consistency_assignment}, "
         f"s0={config.loss.color_consistency_canonical_scale:g}, "
         f"grid={config.loss.color_consistency_grid_size}, "
         f"metric={config.loss.color_consistency_metric}) "
+        f"uhl_class_aware={config.loss.uhl_class_aware} "
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "

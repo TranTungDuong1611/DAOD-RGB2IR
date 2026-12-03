@@ -108,14 +108,24 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["clahe_strength"], defaults.randommono_clahe_bezier.clahe_strength)
         self.assertEqual(SETTINGS["bezier_prob"], defaults.randommono_clahe_bezier.bezier_prob)
         self.assertEqual(SETTINGS["bezier_invert_prob"], defaults.randommono_clahe_bezier.bezier_invert_prob)
+        self.assertEqual(SETTINGS["uhl_class_aware"], defaults.loss.uhl_class_aware)
         self.assertEqual(SETTINGS["color_consistency_weight"], defaults.loss.color_consistency_weight)
         self.assertEqual(SETTINGS["gan_feature_consistency_weight"], defaults.loss.gan_feature_consistency_weight)
+        self.assertEqual(
+            SETTINGS["ir_real_feature_consistency_weight"],
+            defaults.loss.ir_real_feature_consistency_weight,
+        )
+        self.assertEqual(SETTINGS["ir_real_fc_score_thresh"], defaults.loss.ir_real_fc_score_thresh)
         self.assertEqual(
             SETTINGS["feature_consistency_stage5_scale"],
             defaults.loss.feature_consistency_stage5_scale,
         )
         self.assertEqual(SETTINGS["color_consistency_levels"], defaults.loss.color_consistency_levels)
         self.assertEqual(SETTINGS["color_consistency_level_weights"], defaults.loss.color_consistency_level_weights)
+        self.assertEqual(
+            SETTINGS["color_consistency_class_weights"],
+            defaults.loss.color_consistency_class_weights,
+        )
         self.assertEqual(SETTINGS["color_consistency_assignment"], defaults.loss.color_consistency_assignment)
         self.assertEqual(
             SETTINGS["color_consistency_canonical_scale"],
@@ -217,9 +227,13 @@ assert cfg.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.3, 0.2)
 assert cfg.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.3, 0.2, 0.1)
 assert ns["SETTINGS"]["eval_model_key"] == "all"
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
+assert cfg.loss.uhl_class_aware is True
 assert cfg.loss.color_consistency_weight == 0.5
 assert cfg.loss.gan_feature_consistency_weight == 0.25
+assert cfg.loss.ir_real_feature_consistency_weight == 0.15
+assert cfg.loss.ir_real_fc_score_thresh == 0.40
 assert cfg.loss.feature_consistency_stage5_scale == 0.5
+assert cfg.loss.color_consistency_class_weights == (1.0, 1.0, 2.0)
 assert cfg.loss.color_consistency_assignment == "fpn_canonical"
 assert cfg.loss.color_consistency_canonical_scale == 112.0
 assert cfg.loss.color_consistency_grid_size == 3
@@ -351,11 +365,15 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "clahe_strength": 0.4,
             "bezier_prob": 0.7,
             "bezier_invert_prob": 0.1,
+            "uhl_class_aware": False,
             "color_consistency_weight": 2.5,
             "gan_feature_consistency_weight": 1.25,
+            "ir_real_feature_consistency_weight": 0.2,
+            "ir_real_fc_score_thresh": 0.35,
             "feature_consistency_stage5_scale": 0.75,
             "color_consistency_levels": ("p3", "p4"),
             "color_consistency_level_weights": (2.0, 1.0),
+            "color_consistency_class_weights": (1.0, 1.0, 2.5),
             "color_consistency_assignment": "all",
             "color_consistency_canonical_scale": 128.0,
             "color_consistency_grid_size": 1,
@@ -391,11 +409,15 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.randommono_clahe_bezier.clahe_strength, 0.4)
         self.assertEqual(cfg.randommono_clahe_bezier.bezier_prob, 0.7)
         self.assertEqual(cfg.randommono_clahe_bezier.bezier_invert_prob, 0.1)
+        self.assertIs(cfg.loss.uhl_class_aware, False)
         self.assertEqual(cfg.loss.color_consistency_weight, 2.5)
         self.assertEqual(cfg.loss.gan_feature_consistency_weight, 1.25)
+        self.assertEqual(cfg.loss.ir_real_feature_consistency_weight, 0.2)
+        self.assertEqual(cfg.loss.ir_real_fc_score_thresh, 0.35)
         self.assertEqual(cfg.loss.feature_consistency_stage5_scale, 0.75)
         self.assertEqual(cfg.loss.color_consistency_levels, ("p3", "p4"))
         self.assertEqual(cfg.loss.color_consistency_level_weights, (2.0, 1.0))
+        self.assertEqual(cfg.loss.color_consistency_class_weights, (1.0, 1.0, 2.5))
         self.assertEqual(cfg.loss.color_consistency_assignment, "all")
         self.assertEqual(cfg.loss.color_consistency_canonical_scale, 128.0)
         self.assertEqual(cfg.loss.color_consistency_grid_size, 1)
