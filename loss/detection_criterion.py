@@ -17,6 +17,7 @@ from models.detector_adapter import (
     DistillationPair,
     DistillationSettings,
     ObjectFeaturePair,
+    Predictions,
     SupervisedBatch,
 )
 
@@ -607,9 +608,138 @@ class DetectionLossCriterion(DetectorCriterion):
             )),
         )
 
+    def consensus_distillation(
+        self,
+        pairs: Sequence[DistillationPair],
+        teacher_weights: Sequence[float],
+        settings: DistillationSettings,
+    ) -> CriterionResult:
+        """Fuse aligned teacher predictions prior to top-K selection and compute one KD pass."""
+        if len(pairs) < 2 or len(pairs) != len(teacher_weights):
+            raise ValueError("consensus_distillation requires at least two pairs matching teacher_weights")
+        fused_predictions, primary_box_shares = fuse_teacher_predictions(
+            tuple(pair.teacher for pair in pairs),
+            teacher_weights,
+            hm_alpha=settings.hm_alpha,
+            hm_beta=settings.hm_beta,
+        )
+        fused_pair = DistillationPair(pairs[0].student, fused_predictions)
+        result = self.distillation(fused_pair, settings)
+        if result.selected_masks and primary_box_shares:
+            selected_all = torch.cat(tuple(result.selected_masks), dim=0)
+            shares_all = torch.cat(tuple(primary_box_shares), dim=0)
+            device = shares_all.device
+            ir_share = (
+                float(shares_all[selected_all].mean().item())
+                if bool(selected_all.any().item())
+                else 0.0
+            )
+            metrics = dict(result.metrics)
+            metrics["consensus_box_ir_share"] = torch.tensor(ir_share, device=device)
+            return CriterionResult(
+                losses=result.losses,
+                metrics=metrics,
+                selected_masks=result.selected_masks,
+            )
+        return result
+
+
+@torch.no_grad()
+def fuse_teacher_predictions(
+    teacher_predictions_list: Sequence[Sequence[Predictions]],
+    teacher_weights: Sequence[float],
+    *,
+    hm_alpha: float = DistillConfig.hm_alpha,
+    hm_beta: float = DistillConfig.hm_beta,
+) -> tuple[tuple[Predictions, ...], tuple[Tensor, ...]]:
+    """Anchor-aligned dual/multi-teacher consensus fusion (convex prob/quality + HM-weighted boxes)."""
+    if len(teacher_predictions_list) < 2 or len(teacher_predictions_list) != len(teacher_weights):
+        raise ValueError("fuse_teacher_predictions requires >=2 teachers matching teacher_weights")
+    weights = [float(w) for w in teacher_weights]
+    if any(not math.isfinite(w) or w < 0.0 for w in weights) or sum(weights) <= 0.0:
+        raise ValueError("teacher_weights must be finite, non-negative and have a positive sum")
+    weight_sum = sum(weights)
+    norm_weights = [w / weight_sum for w in weights]
+
+    batch_size = len(teacher_predictions_list[0])
+    if any(len(preds) != batch_size for preds in teacher_predictions_list):
+        raise ValueError("all teachers must produce the same batch size")
+
+    fused_list = []
+    primary_shares = []
+    for image_index in range(batch_size):
+        preds = [teacher_preds[image_index] for teacher_preds in teacher_predictions_list]
+        ref = preds[0]
+        for other in preds[1:]:
+            if (
+                other.class_logits.shape != ref.class_logits.shape
+                or other.boxes.shape != ref.boxes.shape
+                or other.quality_logits.shape != ref.quality_logits.shape
+            ):
+                raise ValueError("teacher predictions must share identical anchor shapes")
+
+        if ref.class_logits.shape[0] == 0:
+            fused_list.append(
+                Predictions(
+                    class_logits=ref.class_logits.detach().clone(),
+                    boxes=ref.boxes.detach().clone(),
+                    quality_logits=ref.quality_logits.detach().clone(),
+                )
+            )
+            primary_shares.append(
+                torch.zeros(0, device=ref.boxes.device, dtype=ref.boxes.dtype)
+            )
+            continue
+
+        prob_ens = None
+        quality_ens = None
+        box_num = None
+        box_den = None
+        box_fallback = None
+        primary_box_weight = None
+        for idx, (pred, w) in enumerate(zip(preds, norm_weights)):
+            prob = pred.class_logits.detach().sigmoid()
+            quality = pred.quality_logits.detach().sigmoid()
+            boxes = pred.boxes.detach()
+            hm = prob.max(dim=1).values.pow(hm_alpha) * quality.pow(hm_beta)
+            box_w = (w * hm).unsqueeze(-1)
+            if idx == 0:
+                primary_box_weight = box_w.squeeze(-1)
+            prob_ens = w * prob if prob_ens is None else prob_ens + w * prob
+            quality_ens = w * quality if quality_ens is None else quality_ens + w * quality
+            box_num = box_w * boxes if box_num is None else box_num + box_w * boxes
+            box_den = box_w if box_den is None else box_den + box_w
+            box_fallback = w * boxes if box_fallback is None else box_fallback + w * boxes
+
+        eps = 1e-6
+        prob_ens = prob_ens.clamp(eps, 1.0 - eps)
+        quality_ens = quality_ens.clamp(eps, 1.0 - eps)
+        has_hm = box_den > 1e-8
+        fused_boxes = torch.where(
+            has_hm,
+            box_num / box_den.clamp_min(1e-8),
+            box_fallback,
+        )
+        den_1d = box_den.squeeze(-1)
+        primary_share = torch.where(
+            den_1d > 1e-8,
+            primary_box_weight / den_1d.clamp_min(1e-8),
+            torch.full_like(den_1d, norm_weights[0]),
+        )
+        fused_list.append(
+            Predictions(
+                class_logits=torch.logit(prob_ens),
+                boxes=fused_boxes,
+                quality_logits=torch.logit(quality_ens),
+            )
+        )
+        primary_shares.append(primary_share)
+    return tuple(fused_list), tuple(primary_shares)
+
 
 __all__ = [
     "DetectionLossCriterion",
+    "fuse_teacher_predictions",
     "select_distillation_masks",
     "_hm_focal_elementwise",
     "_iou_loss_xyxy",

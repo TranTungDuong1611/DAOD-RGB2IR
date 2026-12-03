@@ -148,7 +148,12 @@ class BridgeTrainingTests(unittest.TestCase):
             item = trainer.train_one_iteration()
             seen.add(item["domain"])
             self.assertTrue(torch.isfinite(torch.tensor(item["total_loss"])))
-            self.assertGreater(item["kd_selected_count_" + item["ema_target"]], 0)
+            kd_key = (
+                "kd_selected_count_consensus"
+                if item.get("use_consensus_distill")
+                else "kd_selected_count_" + item["ema_target"]
+            )
+            self.assertGreater(item[kd_key], 0)
         self.assertEqual(seen, {"rgb", "saga", "ir_gan", "ir_real"})
 
     def test_failed_training_preserves_the_last_completed_checkpoint(self):

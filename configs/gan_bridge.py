@@ -66,6 +66,8 @@ class GANBridgeConfig:
     ir_real_rgb_teacher_weights: Tuple[float, ...] = (0.0, 0.0, 0.5, 0.4, 0.3)
     inter_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.0, 0.4, 0.3, 0.2)
     ir_gan_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.4, 0.3, 0.2, 0.1)
+    # Fuse ir_teacher + rgb_teacher predictions before top-K selection on unlabeled ir_real.
+    ir_real_consensus_fusion: bool = True
 
     def __post_init__(self):
         if (not isinstance(self.source_sup_weight, Real)
@@ -97,6 +99,8 @@ class GANBridgeConfig:
             ):
                 raise ValueError(f"{name} requires five finite values in [0, 1)")
             setattr(self, name, tuple(float(v) for v in rgb_weights))
+        if not isinstance(self.ir_real_consensus_fusion, bool):
+            raise ValueError("ir_real_consensus_fusion must be a boolean")
 
 
 __all__ = ['BridgeScheduleConfig', 'GANBridgeConfig']

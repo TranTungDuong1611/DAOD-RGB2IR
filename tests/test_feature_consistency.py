@@ -490,7 +490,8 @@ def test_stage5_scales_feature_consistency_by_default_and_respects_zero_and_full
             torch.testing.assert_close(fwd.call_args_list[1].args[1], ir_images)
             assert logs["ema_target"] == "ir"
             assert logs["teacher_names"] == "ir,rgb"
-            assert "loss_kd_cls_ir" in logs and "loss_kd_cls_rgb" in logs
+            assert "loss_kd_cls_consensus" in logs
+            assert logs["use_consensus_distill"] == 1.0
             assert trainer.ema_updates == {"rgb": 0, "ir": 1}
             assert all(p.grad is None for p in trainer.rgb_teacher.parameters())
             assert all(p.grad is None for p in trainer.ir_teacher.parameters())

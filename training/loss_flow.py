@@ -103,3 +103,25 @@ class LossFlow:
         # The observer may inspect selection metadata from this same KD call.
         # Only the loss/metric fields above enter the existing training path.
         return result
+
+    def distill_consensus(
+        self,
+        student,
+        student_output,
+        teacher_outputs,
+        teacher_weights,
+        settings,
+        *,
+        teacher_name: str = "consensus",
+        phase_weight: float,
+    ):
+        """Fuse aligned teacher outputs prior to top-K selection and run one KD pass."""
+        result = student.distill_consensus_from_outputs(
+            student_output, teacher_outputs, teacher_weights, settings,
+        )
+        for name, value in result.losses.items():
+            self._add(name, value, phase_weight, f"{name}_{teacher_name}", weights=self._kd_weights)
+        for name, value in result.metrics.items():
+            if isinstance(value, torch.Tensor) and value.numel() == 1:
+                self.logs[f"{name}_{teacher_name}"] = float(value.detach().item())
+        return result

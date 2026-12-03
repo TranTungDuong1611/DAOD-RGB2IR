@@ -153,24 +153,59 @@ class CurriculumDomainAdaptationTrainer:
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
             raise ValueError("teacher_distill_weights must match distillation entries")
-        for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
-            teacher = self._teacher_for_name(teacher_name)
-            teacher_output = fcos_models.forward_teacher(
-                teacher,
-                data["teacher_images"],
-                sample_ids=sample_ids,
-                resize_short_edge=resize_short_edge,
+        can_consensus = (
+            plan.use_consensus_distill
+            and len(plan.distillation) >= 2
+            and callable(getattr(self.student, "distill_consensus_from_outputs", None))
+            and callable(
+                getattr(
+                    getattr(self.student, "criterion", None),
+                    "consensus_distillation",
+                    None,
+                )
             )
-            if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
-                rgb_reference_output = teacher_output
-            losses.distill(
+        )
+        if can_consensus:
+            teacher_outputs = []
+            for teacher_name, _ in plan.distillation:
+                teacher = self._teacher_for_name(teacher_name)
+                teacher_outputs.append(
+                    fcos_models.forward_teacher(
+                        teacher,
+                        data["teacher_images"],
+                        sample_ids=sample_ids,
+                        resize_short_edge=resize_short_edge,
+                    )
+                )
+            losses.distill_consensus(
                 self.student,
                 student_output,
-                teacher_output,
-                settings,
-                teacher_name=teacher_name,
-                phase_weight=plan.distill_weight * teacher_weight,
+                teacher_outputs,
+                teacher_weights,
+                plan.distillation[0][1],
+                teacher_name="consensus",
+                phase_weight=plan.distill_weight,
             )
+            teacher_outputs.clear()
+        else:
+            for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
+                teacher = self._teacher_for_name(teacher_name)
+                teacher_output = fcos_models.forward_teacher(
+                    teacher,
+                    data["teacher_images"],
+                    sample_ids=sample_ids,
+                    resize_short_edge=resize_short_edge,
+                )
+                if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
+                    rgb_reference_output = teacher_output
+                losses.distill(
+                    self.student,
+                    student_output,
+                    teacher_output,
+                    settings,
+                    teacher_name=teacher_name,
+                    phase_weight=plan.distill_weight * teacher_weight,
+                )
 
         # The reference is pure RGB from the same source geometry. When RGB
         # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse

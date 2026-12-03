@@ -111,6 +111,21 @@ class DetectorWrapper(nn.Module):
             pair.detached_teacher(), settings,
         )
 
+    def distill_consensus_from_outputs(
+        self,
+        student_output: AdapterOutput,
+        teacher_outputs: Sequence[AdapterOutput],
+        teacher_weights: Sequence[float],
+        settings: DistillationSettings,
+    ) -> CriterionResult:
+        pairs = tuple(
+            self.adapter.prepare_distillation(student_output, t_out).detached_teacher()
+            for t_out in teacher_outputs
+        )
+        return self.criterion.consensus_distillation(
+            pairs, teacher_weights, settings,
+        )
+
     def color_consistency_from_outputs(
         self,
         student_output,
