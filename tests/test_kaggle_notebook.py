@@ -67,6 +67,7 @@ class KaggleNotebookTests(unittest.TestCase):
             "configs.gan_bridge",
             "configs.distillation",
             "configs.loss",
+            "models.domain_residual_neck",
             "training.gan_bridge",
             "training.step_policy",
             "training.loss_flow",
@@ -137,6 +138,12 @@ class KaggleNotebookTests(unittest.TestCase):
         )
         self.assertEqual(SETTINGS["eval_model_key"], "all")
         self.assertEqual(SETTINGS["center_sampling_radius"], defaults.model.center_sampling_radius)
+        self.assertEqual(SETTINGS["domain_neck_enabled"], defaults.model.domain_neck_enabled)
+        self.assertEqual(
+            SETTINGS["domain_neck_bottleneck_channels"],
+            defaults.model.domain_neck_bottleneck_channels,
+        )
+        self.assertEqual(SETTINGS["domain_neck_se_reduction"], defaults.model.domain_neck_se_reduction)
         self.assertEqual(SETTINGS["sup_box_loss_type"], defaults.loss.sup_box_loss_type)
         self.assertEqual(SETTINGS["kd_class_balance_share"], defaults.distill.class_balance_min_share)
         self.assertEqual(SETTINGS["kd_class_min_hm_scales"], defaults.distill.class_min_hm_scales)
@@ -225,6 +232,9 @@ assert cfg.loss.color_consistency_canonical_scale == 112.0
 assert cfg.loss.color_consistency_grid_size == 3
 assert cfg.loss.color_consistency_metric == "cosine"
 assert cfg.model.center_sampling_radius == 1.5
+assert cfg.model.domain_neck_enabled is True
+assert cfg.model.domain_neck_bottleneck_channels == 64
+assert cfg.model.domain_neck_se_reduction == 16
 assert cfg.loss.sup_box_loss_type == "giou"
 assert cfg.distill.class_balance_min_share == 0.15
 assert cfg.distill.class_min_hm_scales == (0.9, 1.0, 0.75)
@@ -361,6 +371,9 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "color_consistency_grid_size": 1,
             "color_consistency_metric": "l1",
             "center_sampling_radius": 2.0,
+            "domain_neck_enabled": False,
+            "domain_neck_bottleneck_channels": 32,
+            "domain_neck_se_reduction": 8,
             "sup_box_loss_type": "iou",
             "kd_class_balance_share": 0.1,
             "kd_class_min_hm_scales": (0.95, 1.0, 0.8),
@@ -401,6 +414,9 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.color_consistency_grid_size, 1)
         self.assertEqual(cfg.loss.color_consistency_metric, "l1")
         self.assertEqual(cfg.model.center_sampling_radius, 2.0)
+        self.assertIs(cfg.model.domain_neck_enabled, False)
+        self.assertEqual(cfg.model.domain_neck_bottleneck_channels, 32)
+        self.assertEqual(cfg.model.domain_neck_se_reduction, 8)
         self.assertEqual(cfg.loss.sup_box_loss_type, "iou")
         self.assertEqual(cfg.distill.class_balance_min_share, 0.1)
         self.assertEqual(cfg.distill.class_min_hm_scales, (0.95, 1.0, 0.8))

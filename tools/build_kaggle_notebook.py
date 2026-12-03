@@ -152,7 +152,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_10k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_domain_neck_v2_priv_rgb_10k",
         "total_iters": defaults.total_iters,
         "batch_size": defaults.loader.train.batch_size,
         "eval_batch_size": defaults.loader.eval.batch_size,
@@ -180,6 +180,9 @@ def build_default_settings(project_root=None):
         "bridge_inter_privileged_rgb_weights": defaults.gan_bridge.inter_privileged_rgb_weights,
         "bridge_ir_gan_privileged_rgb_weights": defaults.gan_bridge.ir_gan_privileged_rgb_weights,
         "center_sampling_radius": defaults.model.center_sampling_radius,
+        "domain_neck_enabled": defaults.model.domain_neck_enabled,
+        "domain_neck_bottleneck_channels": defaults.model.domain_neck_bottleneck_channels,
+        "domain_neck_se_reduction": defaults.model.domain_neck_se_reduction,
         "sup_box_loss_type": defaults.loss.sup_box_loss_type,
         "kd_class_balance_share": defaults.distill.class_balance_min_share,
         "kd_class_min_hm_scales": defaults.distill.class_min_hm_scales,
@@ -300,10 +303,11 @@ def build_notebook(project_root, output_path=None):
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/privileged-rgb-kd`.
+        Branch: `feat/domain-se-neck-v2-priv-rgb`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
           Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
+        - **Domain SE Residual Neck v2 (post-FPN, identity-skip):** per-level `x + gamma_d * SE_d(W3(ReLU(W2(h) + adapter_d(h))))` with zero-init scalar gates (`gamma_rgb = gamma_ir = 0`) and no trailing ReLU, preserving COCO FPN↔head channel alignment at step 0. Warm-starts `IR ← RGB` once at Stage 2 start before seeding `T_ir`; Feature Consistency aligns post-neck P3–P5 features. Routes `rgb` neck on Stage 1 / `rgb` steps and `T_rgb` anchors, and `ir` neck on student / `T_ir` for `intermediate`, `ir_gan`, and `ir_real`.
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
@@ -338,12 +342,13 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` with Kaggle FLIR and F-LSeSim weights
+        Defaults match `feat/domain-se-neck-v2-priv-rgb` with Kaggle FLIR and F-LSeSim weights
         (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
         Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
         modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
-        raise `batch_size` to `8` on 24GB+ GPUs. Adjust
-        `bridge_inter_privileged_rgb_weights` or `bridge_ir_gan_privileged_rgb_weights`
+        raise `batch_size` to `8` on 24GB+ GPUs. Set `domain_neck_enabled=False` to
+        ablate the post-FPN Domain SE Residual Neck v2, or adjust
+        `bridge_inter_privileged_rgb_weights` / `bridge_ir_gan_privileged_rgb_weights`
         (e.g. set either to `(0.0, 0.0, 0.0, 0.0, 0.0)` to ablate). `eval_model_key="all"`
         evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training.
         Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
@@ -440,7 +445,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/privileged-rgb-kd",
+            "flir_base_ref": "feat/domain-se-neck-v2-priv-rgb",
         },
         "cells": cells,
     }
