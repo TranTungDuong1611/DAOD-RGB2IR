@@ -30,6 +30,10 @@ from test_curriculum_wrapper_integration import (
 def bridge_config(output_dir="outputs", **kwargs):
     total_iters = kwargs.pop("total_iters", 100)
     gan_bridge = kwargs.pop("gan_bridge", configs.GANBridgeConfig(checkpoint="fixture.pth"))
+    kwargs.setdefault(
+        "bridge_schedule",
+        configs.BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
+    )
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
         gan_bridge=gan_bridge,
@@ -144,7 +148,12 @@ class BridgeTrainingTests(unittest.TestCase):
             item = trainer.train_one_iteration()
             seen.add(item["domain"])
             self.assertTrue(torch.isfinite(torch.tensor(item["total_loss"])))
-            self.assertGreater(item["kd_selected_count_" + item["ema_target"]], 0)
+            kd_key = (
+                "kd_selected_count_consensus"
+                if item.get("use_consensus_distill")
+                else "kd_selected_count_" + item["ema_target"]
+            )
+            self.assertGreater(item[kd_key], 0)
         self.assertEqual(seen, {"rgb", "saga", "ir_gan", "ir_real"})
 
     def test_failed_training_preserves_the_last_completed_checkpoint(self):
@@ -514,7 +523,9 @@ class BridgeTrainingTests(unittest.TestCase):
                 ratios = ((1, 0, 0, 0),) + ((0, 0, 0, 1),) * 4
                 cfg = bridge_config(
                     total_iters=10,
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=ratios),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=ratios, phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                     ema=configs.EMAConfig(alpha=0.5, start_steps=2),
                 )
                 trainer = make_trainer(cfg)
@@ -636,7 +647,10 @@ class BridgeTrainingTests(unittest.TestCase):
                 row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
                 cfg = bridge_config(
                     total_iters=10,
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+                        phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                     ema=configs.EMAConfig(alpha=0.5, start_steps=2),
                 )
                 trainer = make_trainer(cfg)
@@ -704,7 +718,10 @@ class BridgeTrainingTests(unittest.TestCase):
                         checkpoint="fixture.pth",
                         ir_gan_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
                     ),
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+                        phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                 )
                 trainer = make_trainer(cfg)
                 for step in range(4):

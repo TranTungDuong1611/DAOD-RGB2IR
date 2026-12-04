@@ -17,6 +17,7 @@ from models.detector_adapter import (
     DistillationPair,
     DistillationSettings,
     ObjectFeaturePair,
+    Predictions,
     SupervisedBatch,
 )
 
@@ -607,9 +608,176 @@ class DetectionLossCriterion(DetectorCriterion):
             )),
         )
 
+    def consensus_distillation(
+        self,
+        pairs: Sequence[DistillationPair],
+        teacher_weights: Sequence[float],
+        settings: DistillationSettings,
+    ) -> CriterionResult:
+        """Filter ir_real anchors by fused dual-teacher HM without altering primary teacher boxes."""
+        if len(pairs) < 2 or len(pairs) != len(teacher_weights):
+            raise ValueError("consensus_distillation requires at least two pairs matching teacher_weights")
+        fused_predictions = fuse_teacher_scores_keep_primary_boxes(
+            tuple(pair.teacher for pair in pairs),
+            teacher_weights,
+        )
+        fused_pair = DistillationPair(pairs[0].student, fused_predictions)
+        return self.distillation(fused_pair, settings)
+
+    def confident_background_mining(
+        self,
+        pairs: Sequence[DistillationPair],
+        selected_masks_list: Sequence[Sequence[Tensor]],
+        *,
+        teacher_thresh: float = LossConfig.ir_real_bg_teacher_thresh,
+        student_thresh: float = LossConfig.ir_real_bg_student_thresh,
+        max_ratio: float = LossConfig.ir_real_bg_max_ratio,
+        hm_denominator: float = 1.0,
+    ) -> CriterionResult:
+        """Apply a gentle focal negative loss only where all teachers agree on background
+        and the student fires a clear false positive.
+        """
+        if not pairs or len(pairs) != len(selected_masks_list):
+            raise ValueError("pairs and selected_masks_list must be non-empty and match in length")
+        for name, value in (("teacher_thresh", teacher_thresh), ("student_thresh", student_thresh)):
+            if isinstance(value, bool) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"{name} must be finite and in [0, 1]")
+        if isinstance(max_ratio, bool) or not math.isfinite(max_ratio) or max_ratio <= 0.0:
+            raise ValueError("max_ratio must be finite and positive")
+        if isinstance(hm_denominator, bool) or not math.isfinite(hm_denominator) or hm_denominator < 0.0:
+            raise ValueError("hm_denominator must be finite and non-negative")
+
+        student_cls = _cat_or_none([p.class_logits for p in pairs[0].student])
+        if student_cls is None or student_cls.shape[0] == 0:
+            device = torch.device("cpu") if student_cls is None else student_cls.device
+            zero = _zero_with_grad() if student_cls is None else _zero_with_grad(student_cls)
+            return CriterionResult(
+                losses={"loss_kd_bg_neg": zero},
+                metrics={
+                    "bg_neg_candidates": torch.tensor(0.0, device=device),
+                    "bg_neg_mined_count": torch.tensor(0.0, device=device),
+                },
+            )
+
+        total_rows = student_cls.shape[0]
+        device = student_cls.device
+        with torch.no_grad():
+            any_selected = torch.zeros(total_rows, dtype=torch.bool, device=device)
+            all_teachers_bg = torch.ones(total_rows, dtype=torch.bool, device=device)
+            for pair, masks in zip(pairs, selected_masks_list):
+                t_cls = _cat_or_none([p.class_logits for p in pair.teacher])
+                if t_cls is None or t_cls.shape != student_cls.shape:
+                    raise ValueError("teacher class logits must match student shape")
+                t_max_prob = t_cls.detach().sigmoid().max(dim=1).values
+                all_teachers_bg &= t_max_prob < teacher_thresh
+                if masks:
+                    sel = torch.cat([m.to(device=device, dtype=torch.bool) for m in masks], dim=0)
+                    if sel.shape != (total_rows,):
+                        raise ValueError("selected_masks must match total anchor count")
+                    any_selected |= sel
+
+            bg_anchor_mask = (~any_selected) & all_teachers_bg
+            bg_candidates = int(bg_anchor_mask.sum().item())
+
+            s_prob = student_cls.detach().sigmoid()
+            hard_mask = bg_anchor_mask[:, None] & (s_prob > student_thresh)
+            flat_indices = torch.nonzero(hard_mask.reshape(-1), as_tuple=False).squeeze(1)
+            selected_count = max(1, int(any_selected.sum().item()))
+            max_cells = max(16, int(math.ceil(max_ratio * selected_count)))
+            if flat_indices.numel() > max_cells:
+                flat_probs = s_prob.reshape(-1)[flat_indices]
+                top_rel = flat_probs.topk(max_cells, dim=0).indices
+                flat_indices = flat_indices[top_rel]
+
+        mined_count = int(flat_indices.numel())
+        if mined_count > 0:
+            mined_logits = student_cls.reshape(-1)[flat_indices]
+            mined_probs = mined_logits.sigmoid()
+            focal_weight = self.alpha * mined_probs.pow(self.gamma)
+            per_cell = (
+                F.binary_cross_entropy_with_logits(
+                    mined_logits, torch.zeros_like(mined_logits), reduction="none"
+                )
+                * focal_weight
+            )
+            denominator = max(1.0, float(hm_denominator))
+            loss_bg_neg = per_cell.sum() / denominator
+        else:
+            loss_bg_neg = _zero_with_grad(student_cls)
+
+        return CriterionResult(
+            losses={"loss_kd_bg_neg": loss_bg_neg},
+            metrics={
+                "bg_neg_candidates": torch.tensor(float(bg_candidates), device=device),
+                "bg_neg_mined_count": torch.tensor(float(mined_count), device=device),
+            },
+        )
+
+
+@torch.no_grad()
+def fuse_teacher_scores_keep_primary_boxes(
+    teacher_predictions_list: Sequence[Sequence[Predictions]],
+    teacher_weights: Sequence[float],
+) -> tuple[Predictions, ...]:
+    """Fuse anchor-aligned class & quality probabilities for HM filtering while keeping primary boxes untouched."""
+    if len(teacher_predictions_list) < 2 or len(teacher_predictions_list) != len(teacher_weights):
+        raise ValueError("fuse_teacher_scores_keep_primary_boxes requires >=2 teachers matching teacher_weights")
+    weights = [float(w) for w in teacher_weights]
+    if any(not math.isfinite(w) or w < 0.0 for w in weights) or sum(weights) <= 0.0:
+        raise ValueError("teacher_weights must be finite, non-negative and have a positive sum")
+    weight_sum = sum(weights)
+    norm_weights = [w / weight_sum for w in weights]
+
+    batch_size = len(teacher_predictions_list[0])
+    if any(len(preds) != batch_size for preds in teacher_predictions_list):
+        raise ValueError("all teachers must produce the same batch size")
+
+    fused_list = []
+    for image_index in range(batch_size):
+        preds = [teacher_preds[image_index] for teacher_preds in teacher_predictions_list]
+        ref = preds[0]
+        for other in preds[1:]:
+            if (
+                other.class_logits.shape != ref.class_logits.shape
+                or other.boxes.shape != ref.boxes.shape
+                or other.quality_logits.shape != ref.quality_logits.shape
+            ):
+                raise ValueError("teacher predictions must share identical anchor shapes")
+
+        if ref.class_logits.shape[0] == 0:
+            fused_list.append(
+                Predictions(
+                    class_logits=ref.class_logits.detach().clone(),
+                    boxes=ref.boxes.detach().clone(),
+                    quality_logits=ref.quality_logits.detach().clone(),
+                )
+            )
+            continue
+
+        prob_ens = None
+        quality_ens = None
+        for pred, w in zip(preds, norm_weights):
+            prob = pred.class_logits.detach().sigmoid()
+            quality = pred.quality_logits.detach().sigmoid()
+            prob_ens = w * prob if prob_ens is None else prob_ens + w * prob
+            quality_ens = w * quality if quality_ens is None else quality_ens + w * quality
+
+        eps = 1e-6
+        prob_ens = prob_ens.clamp(eps, 1.0 - eps)
+        quality_ens = quality_ens.clamp(eps, 1.0 - eps)
+        fused_list.append(
+            Predictions(
+                class_logits=torch.logit(prob_ens),
+                boxes=ref.boxes.detach().clone(),
+                quality_logits=torch.logit(quality_ens),
+            )
+        )
+    return tuple(fused_list)
+
 
 __all__ = [
     "DetectionLossCriterion",
+    "fuse_teacher_scores_keep_primary_boxes",
     "select_distillation_masks",
     "_hm_focal_elementwise",
     "_iou_loss_xyxy",

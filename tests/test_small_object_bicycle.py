@@ -346,6 +346,7 @@ def test_dual_teacher_ir_real_propagates_class_balanced_kd_to_both_teachers():
                 (0, 0, 0, 1),
                 (0, 0, 0, 1),
             ),
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
         ),
     )
     expected_weights = {2: (0.5, 0.5), 3: (0.6, 0.4), 4: (0.7, 0.3)}

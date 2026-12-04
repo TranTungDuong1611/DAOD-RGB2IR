@@ -150,27 +150,100 @@ class CurriculumDomainAdaptationTrainer:
             and plan.distill_weight > 0.0
         )
         rgb_reference_output = None
+        teacher_outputs = []
+        selected_masks_list = []
+        hm_sums = []
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
             raise ValueError("teacher_distill_weights must match distillation entries")
-        for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
-            teacher = self._teacher_for_name(teacher_name)
-            teacher_output = fcos_models.forward_teacher(
-                teacher,
-                data["teacher_images"],
-                sample_ids=sample_ids,
-                resize_short_edge=resize_short_edge,
+        can_consensus = (
+            plan.use_consensus_distill
+            and len(plan.distillation) >= 2
+            and callable(getattr(self.student, "distill_consensus_from_outputs", None))
+            and callable(
+                getattr(
+                    getattr(self.student, "criterion", None),
+                    "consensus_distillation",
+                    None,
+                )
             )
-            if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
-                rgb_reference_output = teacher_output
-            losses.distill(
+        )
+        if can_consensus:
+            for teacher_name, _ in plan.distillation:
+                teacher = self._teacher_for_name(teacher_name)
+                teacher_outputs.append(
+                    fcos_models.forward_teacher(
+                        teacher,
+                        data["teacher_images"],
+                        sample_ids=sample_ids,
+                        resize_short_edge=resize_short_edge,
+                    )
+                )
+            consensus_result = losses.distill_consensus(
                 self.student,
                 student_output,
-                teacher_output,
-                settings,
-                teacher_name=teacher_name,
-                phase_weight=plan.distill_weight * teacher_weight,
+                teacher_outputs,
+                teacher_weights,
+                plan.distillation[0][1],
+                teacher_name="consensus",
+                phase_weight=plan.distill_weight,
             )
+            selected_masks_list = [consensus_result.selected_masks] * len(teacher_outputs)
+            if consensus_result is not None and "kd_hm_sum" in consensus_result.metrics:
+                hm_sums.append(float(consensus_result.metrics["kd_hm_sum"].detach().item()))
+        else:
+            for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
+                teacher = self._teacher_for_name(teacher_name)
+                teacher_output = fcos_models.forward_teacher(
+                    teacher,
+                    data["teacher_images"],
+                    sample_ids=sample_ids,
+                    resize_short_edge=resize_short_edge,
+                )
+                if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
+                    rgb_reference_output = teacher_output
+                distill_result = losses.distill(
+                    self.student,
+                    student_output,
+                    teacher_output,
+                    settings,
+                    teacher_name=teacher_name,
+                    phase_weight=plan.distill_weight * teacher_weight,
+                )
+                teacher_outputs.append(teacher_output)
+                selected_masks_list.append(distill_result.selected_masks)
+                if distill_result is not None and "kd_hm_sum" in distill_result.metrics:
+                    hm_sums.append(float(distill_result.metrics["kd_hm_sum"].detach().item()))
+
+        # Gentle Confident-Background Negative Mining on unlabeled ir_real:
+        # reuses the raw ir_teacher & rgb_teacher outputs (0 extra forwards) and
+        # only penalizes clear student FPs where every active teacher agrees on background.
+        if (
+            plan.bg_neg_mining_weight > 0.0
+            and teacher_outputs
+            and callable(getattr(self.student, "background_mining_from_outputs", None))
+            and callable(
+                getattr(
+                    getattr(self.student, "criterion", None),
+                    "confident_background_mining",
+                    None,
+                )
+            )
+        ):
+            hm_denominator = max(hm_sums) if hm_sums else 1.0
+            losses.background_mining(
+                self.student,
+                student_output,
+                teacher_outputs,
+                selected_masks_list,
+                weight=plan.distill_weight * plan.bg_neg_mining_weight,
+                teacher_thresh=self.config.loss.ir_real_bg_teacher_thresh,
+                student_thresh=self.config.loss.ir_real_bg_student_thresh,
+                max_ratio=self.config.loss.ir_real_bg_max_ratio,
+                hm_denominator=hm_denominator,
+            )
+        teacher_outputs.clear()
+        selected_masks_list.clear()
 
         # The reference is pure RGB from the same source geometry. When RGB
         # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse

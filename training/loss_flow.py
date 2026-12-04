@@ -103,3 +103,55 @@ class LossFlow:
         # The observer may inspect selection metadata from this same KD call.
         # Only the loss/metric fields above enter the existing training path.
         return result
+
+    def distill_consensus(
+        self,
+        student,
+        student_output,
+        teacher_outputs,
+        teacher_weights,
+        settings,
+        *,
+        teacher_name: str = "consensus",
+        phase_weight: float,
+    ):
+        """Filter ir_real anchors by fused dual-teacher HM while keeping primary teacher boxes."""
+        result = student.distill_consensus_from_outputs(
+            student_output, teacher_outputs, teacher_weights, settings,
+        )
+        for name, value in result.losses.items():
+            self._add(name, value, phase_weight, f"{name}_{teacher_name}", weights=self._kd_weights)
+        for name, value in result.metrics.items():
+            if isinstance(value, torch.Tensor) and value.numel() == 1:
+                self.logs[f"{name}_{teacher_name}"] = float(value.detach().item())
+        return result
+
+    def background_mining(
+        self,
+        student,
+        student_output,
+        teacher_outputs,
+        selected_masks_list,
+        *,
+        weight: float,
+        teacher_thresh: float,
+        student_thresh: float,
+        max_ratio: float,
+        hm_denominator: float,
+    ):
+        """Accumulate gentle confident-background negative mining on unlabeled ir_real."""
+        result = student.background_mining_from_outputs(
+            student_output,
+            teacher_outputs,
+            selected_masks_list,
+            teacher_thresh=teacher_thresh,
+            student_thresh=student_thresh,
+            max_ratio=max_ratio,
+            hm_denominator=hm_denominator,
+        )
+        for name, value in result.losses.items():
+            self._add(name, value, weight, name)
+        for name, value in result.metrics.items():
+            if isinstance(value, torch.Tensor) and value.numel() == 1:
+                self.logs[name] = float(value.detach().item())
+        return result

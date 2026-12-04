@@ -56,7 +56,7 @@ class BridgeDomainSchedulerTests(unittest.TestCase):
         return scheduler_module.BridgeDomainScheduler(config, total_iters)
 
     def test_five_stages_mix_all_four_domains_at_the_requested_ratios(self):
-        schedule = self.build_scheduler()
+        schedule = self.build_scheduler(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0))
         counts = []
         for stage in range(5):
             domains = [schedule.get_next_domain(it) for it in range(stage * 20, (stage + 1) * 20)]
@@ -66,7 +66,11 @@ class BridgeDomainSchedulerTests(unittest.TestCase):
 
     def test_phase_boundary_resets_allocation_even_with_identical_ratios(self):
         ratios = ((1, 0, 0, 0),) + ((7, 3, 0, 0),) * 4
-        schedule = self.build_scheduler(total_iters=15, phase_ratios=ratios)
+        schedule = self.build_scheduler(
+            total_iters=15,
+            phase_ratios=ratios,
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        )
         domains = [schedule.get_next_domain(it) for it in range(15)]
         self.assertEqual(domains[3:6], ["rgb", "saga", "rgb"])
         self.assertEqual(domains[6:9], ["rgb", "saga", "rgb"])

@@ -96,6 +96,7 @@ def build_training_config(args) -> TrainingConfig:
             ir_real_rgb_teacher_weights=tuple(args.bridge_ir_real_rgb_weights),
             inter_privileged_rgb_weights=tuple(args.bridge_inter_privileged_rgb_weights),
             ir_gan_privileged_rgb_weights=tuple(args.bridge_ir_gan_privileged_rgb_weights),
+            ir_real_consensus_filter=args.ir_real_consensus_filter,
         ),
         optimizer=OptimizerConfig(
             base_lr=args.lr,
@@ -110,6 +111,10 @@ def build_training_config(args) -> TrainingConfig:
             color_consistency_weight=args.color_consistency_weight,
             gan_feature_consistency_weight=args.gan_feature_consistency_weight,
             feature_consistency_stage5_scale=args.feature_consistency_stage5_scale,
+            ir_real_bg_neg_weight=args.ir_real_bg_neg_weight,
+            ir_real_bg_teacher_thresh=args.ir_real_bg_teacher_thresh,
+            ir_real_bg_student_thresh=args.ir_real_bg_student_thresh,
+            ir_real_bg_max_ratio=args.ir_real_bg_max_ratio,
             color_consistency_levels=tuple(args.color_consistency_levels),
             color_consistency_level_weights=tuple(args.color_consistency_level_weights),
             color_consistency_assignment=args.color_consistency_assignment,
@@ -384,6 +389,13 @@ def parse_args(argv=None):
         help="Privileged RGB teacher KD convex share on ir_gan views per stage (0 disables; IR gets 1-w)",
     )
     parser.add_argument(
+        "--ir-real-consensus-filter",
+        dest="ir_real_consensus_filter",
+        action=argparse.BooleanOptionalAction,
+        default=defaults.gan_bridge.ir_real_consensus_filter,
+        help="Filter ir_real anchors by fused dual-teacher HM while keeping ir_teacher boxes untouched",
+    )
+    parser.add_argument(
         "--phase4-rgb-ratio", type=float, default=defaults.curriculum.phase4_rgb_sampling_ratio,
         help="Fraction of phase-4 steps using supervised RGB; use 0 for IR-only",
     )
@@ -420,6 +432,26 @@ def parse_args(argv=None):
         "--feature-consistency-stage5-scale", type=float,
         default=defaults.loss.feature_consistency_stage5_scale,
         help="Scale factor for Stage 5 feature consistency weights (0 disables it, 0.5 halves it)",
+    )
+    parser.add_argument(
+        "--ir-real-bg-neg-weight", type=float,
+        default=defaults.loss.ir_real_bg_neg_weight,
+        help="Gentle weight for confident-background negative mining on unlabeled ir_real (0 disables)",
+    )
+    parser.add_argument(
+        "--ir-real-bg-teacher-thresh", type=float,
+        default=defaults.loss.ir_real_bg_teacher_thresh,
+        help="Max teacher foreground probability required on both teachers to treat anchor as background",
+    )
+    parser.add_argument(
+        "--ir-real-bg-student-thresh", type=float,
+        default=defaults.loss.ir_real_bg_student_thresh,
+        help="Min student probability on confident background to penalize as a clear false positive",
+    )
+    parser.add_argument(
+        "--ir-real-bg-max-ratio", type=float,
+        default=defaults.loss.ir_real_bg_max_ratio,
+        help="Max mined background hard-negative cells relative to selected foreground rows",
     )
     parser.add_argument(
         "--color-consistency-levels", choices=("p3", "p4", "p5"), nargs="+",
