@@ -264,6 +264,7 @@ def preflight(args, manifest=None):
     })
     print(
         f"Training: workflow={config.workflow} total_iters={config.total_iters} "
+        f"bridge_stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
         f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
