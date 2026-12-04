@@ -30,6 +30,10 @@ from test_curriculum_wrapper_integration import (
 def bridge_config(output_dir="outputs", **kwargs):
     total_iters = kwargs.pop("total_iters", 100)
     gan_bridge = kwargs.pop("gan_bridge", configs.GANBridgeConfig(checkpoint="fixture.pth"))
+    kwargs.setdefault(
+        "bridge_schedule",
+        configs.BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
+    )
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
         gan_bridge=gan_bridge,
@@ -514,7 +518,9 @@ class BridgeTrainingTests(unittest.TestCase):
                 ratios = ((1, 0, 0, 0),) + ((0, 0, 0, 1),) * 4
                 cfg = bridge_config(
                     total_iters=10,
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=ratios),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=ratios, phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                     ema=configs.EMAConfig(alpha=0.5, start_steps=2),
                 )
                 trainer = make_trainer(cfg)
@@ -547,7 +553,7 @@ class BridgeTrainingTests(unittest.TestCase):
 
                 # Student forwards exactly once; both teachers distill with IR-domain thresholds.
                 self.assertEqual(spy_raw.call_count, 1)
-                expected_ir_thresh = (0.015, 0.35) if stage_idx < 4 else (0.030, 0.25)
+                expected_ir_thresh = (0.015, 0.35) if stage_idx < 4 else (0.020, 0.30)
                 self.assertEqual(recorded_settings, [expected_ir_thresh, expected_ir_thresh])
                 self.assertEqual(logs["domain"], "ir_real")
                 self.assertEqual(logs["teacher_names"], "ir,rgb")
@@ -625,18 +631,21 @@ class BridgeTrainingTests(unittest.TestCase):
         cases = (
             ("saga", 2, 0.4, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
             ("saga", 3, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("saga", 4, 0.2, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+            ("saga", 4, 0.2, 1.0, 1.0, (0.020, 0.30), (0.060, 0.20)),
             ("ir_gan", 1, 0.4, 1.0, 0.7, (0.005, 0.50), (0.020, 0.35)),
             ("ir_gan", 2, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
             ("ir_gan", 3, 0.2, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("ir_gan", 4, 0.1, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+            ("ir_gan", 4, 0.1, 1.0, 1.0, (0.020, 0.30), (0.060, 0.20)),
         )
         for domain, stage_idx, expected_priv_w, sup_w, distill_w, ir_thresh, rgb_thresh in cases:
             with self.subTest(domain=domain, stage=stage_idx + 1, priv_w=expected_priv_w):
                 row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
                 cfg = bridge_config(
                     total_iters=10,
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+                        phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                     ema=configs.EMAConfig(alpha=0.5, start_steps=2),
                 )
                 trainer = make_trainer(cfg)
@@ -704,7 +713,10 @@ class BridgeTrainingTests(unittest.TestCase):
                         checkpoint="fixture.pth",
                         ir_gan_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
                     ),
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+                        phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                 )
                 trainer = make_trainer(cfg)
                 for step in range(4):

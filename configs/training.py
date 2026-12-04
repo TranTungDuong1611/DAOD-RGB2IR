@@ -104,7 +104,7 @@ class TrainingConfig:
     loader: DataLoaderConfig = field(default_factory=DataLoaderConfig)
     pseudo_label_eval: PseudoLabelEvalConfig = field(default_factory=PseudoLabelEvalConfig)
 
-    total_iters: int = 10000
+    total_iters: int = 11000
     grad_clip: float = 10.0
     device: str = "cuda"
     log_interval: int = 50
