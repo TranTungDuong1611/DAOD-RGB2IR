@@ -91,6 +91,12 @@ def make_training_args(settings):
                 argv.append(str(value))
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
+    if "ir_real_consensus_filter" in settings and settings["ir_real_consensus_filter"] is not None:
+        argv.append(
+            "--ir-real-consensus-filter"
+            if settings["ir_real_consensus_filter"]
+            else "--no-ir-real-consensus-filter"
+        )
     return parse_args(argv)
 
 
@@ -264,6 +270,7 @@ def preflight(args, manifest=None):
     })
     print(
         f"Training: workflow={config.workflow} total_iters={config.total_iters} "
+        f"bridge_stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
         f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
@@ -275,6 +282,7 @@ def preflight(args, manifest=None):
         f"grid={config.loss.color_consistency_grid_size}, "
         f"metric={config.loss.color_consistency_metric}) "
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
+        f"ir_real_consensus_filter={config.gan_bridge.ir_real_consensus_filter} "
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "
         f"small_obj=(center_r={config.model.center_sampling_radius:g}, "

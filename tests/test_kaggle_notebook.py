@@ -128,6 +128,15 @@ class KaggleNotebookTests(unittest.TestCase):
             defaults.gan_bridge.ir_real_rgb_teacher_weights,
         )
         self.assertEqual(
+            SETTINGS["ir_real_consensus_filter"],
+            defaults.gan_bridge.ir_real_consensus_filter,
+        )
+        self.assertTrue(SETTINGS["ir_real_consensus_filter"])
+        self.assertEqual(
+            SETTINGS["bridge_phase_fractions"],
+            defaults.bridge_schedule.phase_fractions,
+        )
+        self.assertEqual(
             SETTINGS["bridge_inter_privileged_rgb_weights"],
             defaults.gan_bridge.inter_privileged_rgb_weights,
         )
@@ -213,6 +222,7 @@ assert cfg.gan_bridge.saga_student_alphas == (1.0, 0.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teacher_alphas == (1.0, 1.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
 assert cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.4, 0.3)
+assert cfg.gan_bridge.ir_real_consensus_filter is True
 assert cfg.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.3, 0.2)
 assert cfg.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.3, 0.2, 0.1)
 assert ns["SETTINGS"]["eval_model_key"] == "all"
@@ -239,7 +249,8 @@ assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
 assert cfg.optimizer.min_lr_ratio == 0.25
-assert cfg.total_iters == 10000
+assert cfg.total_iters == 11000
+assert cfg.bridge_schedule.phase_ends(cfg.total_iters) == (1500, 3500, 6000, 9000, 11000)
 assert cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
 assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
@@ -380,6 +391,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "bridge_saga_teacher_alphas": (1.0, 1.0, 0.0, 0.0, 0.0),
             "bridge_saga_teachers": ("none", "rgb", "ir", "ir", "ir"),
             "bridge_ir_real_rgb_weights": (0.0, 0.0, 0.45, 0.35, 0.25),
+            "ir_real_consensus_filter": False,
             "bridge_inter_privileged_rgb_weights": (0.0, 0.0, 0.35, 0.25, 0.15),
             "bridge_ir_gan_privileged_rgb_weights": (0.0, 0.3, 0.2, 0.1, 0.05),
         })
@@ -416,6 +428,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.bridge_schedule.phase_fractions, (0.1, 0.3, 0.5, 0.7, 1.0))
         self.assertEqual(cfg.gan_bridge.source_sup_weight, 0.75)
         self.assertEqual(cfg.gan_bridge.ir_real_rgb_teacher_weights, (0.0, 0.0, 0.45, 0.35, 0.25))
+        self.assertFalse(cfg.gan_bridge.ir_real_consensus_filter)
         self.assertEqual(cfg.gan_bridge.inter_privileged_rgb_weights, (0.0, 0.0, 0.35, 0.25, 0.15))
         self.assertEqual(cfg.gan_bridge.ir_gan_privileged_rgb_weights, (0.0, 0.3, 0.2, 0.1, 0.05))
 
