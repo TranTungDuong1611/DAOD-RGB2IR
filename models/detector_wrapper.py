@@ -105,10 +105,31 @@ class DetectorWrapper(nn.Module):
         student_output: AdapterOutput,
         teacher_output: AdapterOutput,
         settings: DistillationSettings,
+        *,
+        forced_selected: Optional[Sequence[Tensor]] = None,
     ) -> CriterionResult:
         pair = self.adapter.prepare_distillation(student_output, teacher_output)
+        if forced_selected is not None:
+            return self.criterion.distillation(
+                pair.detached_teacher(), settings, forced_selected=forced_selected,
+            )
         return self.criterion.distillation(
             pair.detached_teacher(), settings,
+        )
+
+    def build_consensus_masks_from_outputs(
+        self,
+        student_output: AdapterOutput,
+        teacher_outputs: Sequence[AdapterOutput],
+        teacher_weights: Sequence[float],
+        settings: DistillationSettings,
+    ) -> tuple[tuple[Tensor, ...], ...]:
+        pairs = tuple(
+            self.adapter.prepare_distillation(student_output, t_out).detached_teacher()
+            for t_out in teacher_outputs
+        )
+        return self.criterion.build_consensus_masks(
+            pairs, teacher_weights, settings,
         )
 
     def color_consistency_from_outputs(

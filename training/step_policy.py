@@ -31,6 +31,7 @@ class StepPlan:
     teacher_distill_weights: tuple[float, ...] = ()
     privileged_rgb_distillation: DistillationSettings | None = None
     privileged_rgb_distill_weight: float = 0.0
+    use_consensus_distill: bool = False
 
     @property
     def color_consistency(self) -> bool:
@@ -74,6 +75,7 @@ class StepPlan:
             "distill_weight": self.distill_weight,
             "feature_consistency_weight": self.feature_consistency_weight,
             "privileged_rgb_weight": self.privileged_rgb_distill_weight,
+            "use_consensus_distill": float(self.use_consensus_distill),
         }
         if self.appearance_domain == "saga":
             metadata["saga_student_alpha"] = self.student_alpha
@@ -255,6 +257,13 @@ def resolve_step(
         elif student_alpha is not None and student_alpha < 1.0:
             feature_consistency_weight = config.loss.color_consistency_weight
 
+    use_consensus_distill = bool(
+        config.workflow == "gan_bridge"
+        and domain == "ir_real"
+        and config.gan_bridge.ir_real_consensus_filter
+        and len(distillation) >= 2
+    )
+
     if config.workflow == "gan_bridge" and stage == 0:
         ema_target = "rgb" if "rgb" in ready_after else None
     else:
@@ -281,4 +290,5 @@ def resolve_step(
         teacher_distill_weights=teacher_distill_weights,
         privileged_rgb_distillation=privileged_rgb_distillation,
         privileged_rgb_distill_weight=privileged_rgb_distill_weight,
+        use_consensus_distill=use_consensus_distill,
     )

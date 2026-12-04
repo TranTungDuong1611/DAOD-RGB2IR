@@ -319,7 +319,9 @@ def test_gan_bridge_policy_applies_feature_consistency_per_stage_and_domain(
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
         loss=LossConfig(feature_consistency_stage5_scale=stage5_scale),
         total_iters=10,
-        bridge_schedule=BridgeScheduleConfig(phase_ratios=ratios),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=ratios, phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
     )
     scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
     target_step = stage_idx * 2
@@ -346,7 +348,10 @@ def _make_real_fcos_bridge_trainer(
         device="cpu",
         model=FCOSModelConfig(weights=None, pretrained_backbone=False),
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
-        bridge_schedule=BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
         loss=LossConfig(
             color_consistency_weight=color_weight,
             gan_feature_consistency_weight=gan_fc_weight,

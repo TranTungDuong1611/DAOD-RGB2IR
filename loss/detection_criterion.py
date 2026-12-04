@@ -17,6 +17,7 @@ from models.detector_adapter import (
     DistillationPair,
     DistillationSettings,
     ObjectFeaturePair,
+    Predictions,
     SupervisedBatch,
 )
 
@@ -519,6 +520,8 @@ class DetectionLossCriterion(DetectorCriterion):
         self,
         pair: DistillationPair,
         settings: DistillationSettings,
+        *,
+        forced_selected: Optional[Sequence[Tensor]] = None,
     ):
         (
             student_cls,
@@ -549,7 +552,17 @@ class DetectionLossCriterion(DetectorCriterion):
         with torch.no_grad():
             teacher_prob = teacher_cls.detach().sigmoid()
             teacher_quality_prob = teacher_quality.detach().sigmoid()
-            selected, hm = _select_distillation_rows(teacher_prob, teacher_quality_prob, settings)
+            if forced_selected is not None:
+                selected = torch.cat(
+                    [m.to(device=device, dtype=torch.bool) for m in forced_selected],
+                    dim=0,
+                )
+                if selected.shape != (total_rows,):
+                    raise ValueError("forced_selected must match total anchor count")
+                max_prob = teacher_prob.max(dim=1).values
+                hm = max_prob.pow(settings.hm_alpha) * teacher_quality_prob.pow(settings.hm_beta)
+            else:
+                selected, hm = _select_distillation_rows(teacher_prob, teacher_quality_prob, settings)
             selected_hm = hm[selected]
             hm_sum = float(selected_hm.sum().item())
             denominator = selected_hm.sum().clamp_min(1.0)
@@ -607,9 +620,104 @@ class DetectionLossCriterion(DetectorCriterion):
             )),
         )
 
+    def build_consensus_masks(
+        self,
+        pairs: Sequence[DistillationPair],
+        teacher_weights: Sequence[float],
+        settings: DistillationSettings,
+        *,
+        protected_class_indices: Sequence[int] = (2,),
+    ) -> tuple[tuple[Tensor, ...], ...]:
+        """Build per-teacher Consensus v2 masks (HM-filtered person/car, protected bicycle)."""
+        return build_consensus_v2_masks(
+            tuple(pair.teacher for pair in pairs),
+            teacher_weights,
+            settings,
+            protected_class_indices=protected_class_indices,
+        )
+
+
+@torch.no_grad()
+def build_consensus_v2_masks(
+    teacher_predictions_list: Sequence[Sequence[Predictions]],
+    teacher_weights: Sequence[float],
+    settings: DistillationSettings,
+    *,
+    protected_class_indices: Sequence[int] = (2,),
+) -> tuple[tuple[Tensor, ...], ...]:
+    """Build Consensus v2 selection masks for two or more aligned teachers.
+
+    For non-protected classes (person, car), each teacher keeps only anchors
+    that pass BOTH its own selection and the fused dual-teacher HM consensus:
+        mask_k = (selected_k & consensus_non_protected) | protected_k
+    For protected rare classes (default: bicycle, index 2), each teacher keeps
+    every anchor it selected itself without averaging scores down.
+    Both real teachers then run normal KD with their own untouched boxes.
+    """
+    if len(teacher_predictions_list) < 2 or len(teacher_predictions_list) != len(teacher_weights):
+        raise ValueError("build_consensus_v2_masks requires >=2 teachers matching teacher_weights")
+    weights = [float(w) for w in teacher_weights]
+    if any(not math.isfinite(w) or w < 0.0 for w in weights) or sum(weights) <= 0.0:
+        raise ValueError("teacher_weights must be finite, non-negative and have a positive sum")
+    weight_sum = sum(weights)
+    norm_weights = [w / weight_sum for w in weights]
+
+    batch_size = len(teacher_predictions_list[0])
+    if any(len(preds) != batch_size for preds in teacher_predictions_list):
+        raise ValueError("all teachers must produce the same batch size")
+    if batch_size == 0:
+        return tuple(() for _ in teacher_predictions_list)
+
+    row_counts = [p.class_logits.shape[0] for p in teacher_predictions_list[0]]
+    for teacher_preds in teacher_predictions_list[1:]:
+        for ref, other in zip(teacher_predictions_list[0], teacher_preds):
+            if (
+                other.class_logits.shape != ref.class_logits.shape
+                or other.boxes.shape != ref.boxes.shape
+                or other.quality_logits.shape != ref.quality_logits.shape
+            ):
+                raise ValueError("teacher predictions must share identical anchor shapes")
+
+    if sum(row_counts) == 0:
+        device = teacher_predictions_list[0][0].class_logits.device
+        empty_per_img = tuple(torch.zeros(0, dtype=torch.bool, device=device) for _ in row_counts)
+        return tuple(empty_per_img for _ in teacher_predictions_list)
+
+    selected_per_teacher = []
+    protected_per_teacher = []
+    prob_ens = None
+    quality_ens = None
+    protected_set = tuple(int(c) for c in protected_class_indices)
+
+    def _is_protected(class_ids: Tensor) -> Tensor:
+        mask = torch.zeros_like(class_ids, dtype=torch.bool)
+        for cls_idx in protected_set:
+            mask |= class_ids == cls_idx
+        return mask
+
+    for teacher_preds, w in zip(teacher_predictions_list, norm_weights):
+        t_prob = torch.cat([p.class_logits.detach().sigmoid() for p in teacher_preds], dim=0)
+        t_q = torch.cat([p.quality_logits.detach().sigmoid() for p in teacher_preds], dim=0)
+        sel_k, _ = _select_distillation_rows(t_prob, t_q, settings)
+        pred_cls_k = t_prob.argmax(dim=1)
+        selected_per_teacher.append(sel_k)
+        protected_per_teacher.append(sel_k & _is_protected(pred_cls_k))
+        prob_ens = w * t_prob if prob_ens is None else prob_ens + w * t_prob
+        quality_ens = w * t_q if quality_ens is None else quality_ens + w * t_q
+
+    sel_cons, _ = _select_distillation_rows(prob_ens, quality_ens, settings)
+    cons_non_protected = sel_cons & (~_is_protected(prob_ens.argmax(dim=1)))
+
+    result_masks = []
+    for sel_k, prot_k in zip(selected_per_teacher, protected_per_teacher):
+        final_k = (sel_k & cons_non_protected) | prot_k
+        result_masks.append(tuple(final_k.detach().split(row_counts)))
+    return tuple(result_masks)
+
 
 __all__ = [
     "DetectionLossCriterion",
+    "build_consensus_v2_masks",
     "select_distillation_masks",
     "_hm_focal_elementwise",
     "_iou_loss_xyxy",
