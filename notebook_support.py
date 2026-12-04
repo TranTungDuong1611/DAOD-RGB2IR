@@ -39,6 +39,10 @@ def make_training_args(settings):
         "color_consistency_weight": "--color-consistency-weight",
         "gan_feature_consistency_weight": "--gan-feature-consistency-weight",
         "feature_consistency_stage5_scale": "--feature-consistency-stage5-scale",
+        "ir_real_bg_neg_weight": "--ir-real-bg-neg-weight",
+        "ir_real_bg_teacher_thresh": "--ir-real-bg-teacher-thresh",
+        "ir_real_bg_student_thresh": "--ir-real-bg-student-thresh",
+        "ir_real_bg_max_ratio": "--ir-real-bg-max-ratio",
         "color_consistency_levels": "--color-consistency-levels",
         "color_consistency_level_weights": "--color-consistency-level-weights",
         "color_consistency_assignment": "--color-consistency-assignment",
@@ -89,6 +93,12 @@ def make_training_args(settings):
                 argv.extend(str(item) for item in value)
             else:
                 argv.append(str(value))
+    if "ir_real_consensus_filter" in settings and settings["ir_real_consensus_filter"] is not None:
+        argv.append(
+            "--ir-real-consensus-filter"
+            if settings["ir_real_consensus_filter"]
+            else "--no-ir-real-consensus-filter"
+        )
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -264,6 +274,7 @@ def preflight(args, manifest=None):
     })
     print(
         f"Training: workflow={config.workflow} total_iters={config.total_iters} "
+        f"bridge_stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
         f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
@@ -277,6 +288,11 @@ def preflight(args, manifest=None):
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "
+        f"ir_real_consensus_filter={config.gan_bridge.ir_real_consensus_filter} "
+        f"ir_real_bg_neg=(w={config.loss.ir_real_bg_neg_weight:g}, "
+        f"t_th={config.loss.ir_real_bg_teacher_thresh:g}, "
+        f"s_th={config.loss.ir_real_bg_student_thresh:g}, "
+        f"cap={config.loss.ir_real_bg_max_ratio:g}) "
         f"small_obj=(center_r={config.model.center_sampling_radius:g}, "
         f"box={config.loss.sup_box_loss_type}, "
         f"kd_cb={config.distill.class_balance_min_share:g}, "

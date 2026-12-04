@@ -152,8 +152,9 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_10k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_consensus_filter_bg_neg_11k",
         "total_iters": defaults.total_iters,
+        "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
         "eval_batch_size": defaults.loader.eval.batch_size,
         "workers": 0,
@@ -170,6 +171,10 @@ def build_default_settings(project_root=None):
         "color_consistency_weight": defaults.loss.color_consistency_weight,
         "gan_feature_consistency_weight": defaults.loss.gan_feature_consistency_weight,
         "feature_consistency_stage5_scale": defaults.loss.feature_consistency_stage5_scale,
+        "ir_real_bg_neg_weight": defaults.loss.ir_real_bg_neg_weight,
+        "ir_real_bg_teacher_thresh": defaults.loss.ir_real_bg_teacher_thresh,
+        "ir_real_bg_student_thresh": defaults.loss.ir_real_bg_student_thresh,
+        "ir_real_bg_max_ratio": defaults.loss.ir_real_bg_max_ratio,
         "color_consistency_levels": defaults.loss.color_consistency_levels,
         "color_consistency_level_weights": defaults.loss.color_consistency_level_weights,
         "color_consistency_assignment": defaults.loss.color_consistency_assignment,
@@ -177,6 +182,7 @@ def build_default_settings(project_root=None):
         "color_consistency_grid_size": defaults.loss.color_consistency_grid_size,
         "color_consistency_metric": defaults.loss.color_consistency_metric,
         "bridge_ir_real_rgb_weights": defaults.gan_bridge.ir_real_rgb_teacher_weights,
+        "ir_real_consensus_filter": defaults.gan_bridge.ir_real_consensus_filter,
         "bridge_inter_privileged_rgb_weights": defaults.gan_bridge.inter_privileged_rgb_weights,
         "bridge_ir_gan_privileged_rgb_weights": defaults.gan_bridge.ir_gan_privileged_rgb_weights,
         "center_sampling_radius": defaults.model.center_sampling_radius,
@@ -293,17 +299,19 @@ def build_notebook(project_root, output_path=None):
     manifest = {name: {k: v for k, v in item.items() if k != "source"} for name, item in sources.items()}
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Pure RandomMono/CLAHE/Bézier + P3-P5 Feature Consistency (10k)
+        # FLIR: F-LSeSim GAN Bridge + Consensus HM Filter + Gentle BG Neg Mining (11k)
 
         Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
         and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU**,
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/privileged-rgb-kd`.
+        Branch: `feat/consensus-filter-bg-neg-11k` (checked out from `feat/privileged-rgb-kd`).
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
-        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
-          Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
+        - **11,000-step 5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
+          Stage 1 (`0→1,500`, 1.5k) `10:0:0:0` → Stage 2 (`1,500→3,500`, 2k) `5:3:2:0` → Stage 3 (`3,500→6,000`, 2.5k) `3:3:3:1` → Stage 4 (`6,000→9,000`, 3k) `2:2:4:2` → Stage 5 (`9,000→11,000`, 2k) `2:1:3:4` (keeping original `ir_teacher.phase4 = (3.0%, 0.25)`).
+        - **Dual-Teacher Consensus HM Filter on `ir_real` (no box fusion, 0 extra forward passes):** blends `T_ir` and `T_rgb` class/quality probabilities via stage weights `(1 - w, w)` to compute fused `HM_ens` for top-K anchor filtering (suppressing single-teacher high/low outliers) while keeping `ir_teacher` boxes completely untouched.
+        - **Gentle Confident-Background Negative Mining on `ir_real` (0 extra forward passes):** checks both raw teachers at every unselected anchor; only when BOTH agree on background (`max_c p_t < 0.03`) and student fires a clear false positive (`p_s > 0.20`), applies a small focal negative loss (`weight=0.15`, capped at `2×` foreground count).
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
@@ -314,7 +322,7 @@ def build_notebook(project_root, output_path=None):
         - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
-        - **Training from scratch (`resume=None`), 10,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
+        - **Training from scratch (`resume=None`), 11,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),
         _cell('''
@@ -440,7 +448,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/privileged-rgb-kd",
+            "flir_base_ref": "feat/consensus-filter-bg-neg-11k",
         },
         "cells": cells,
     }
