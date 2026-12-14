@@ -13,6 +13,7 @@ from data.dataloaders import build_loader, ir_collate
 from data.ir_annotations import IRAnnotationReader
 from evaluator import DetectionEvaluator, TrainingEvaluator, PseudoLabelEvaluator, select_fixed_ir_subset
 from models.fcos_models import build_fcos_trio
+from models.mfr_head import build_mfr_head
 from optimization import build_lr_scheduler, build_optimizer
 from scheduler import BridgeDomainScheduler, CurriculumScheduler
 from training.data_flow import RouteDataFlow
@@ -92,7 +93,20 @@ def build_training(
         *build_fcos_trio(config),
         device,
     )
-    optimizer = build_optimizer(student, config)
+    mfr_head = build_mfr_head(student, config)
+    if mfr_head is not None:
+        mfr_head = mfr_head.to(device)
+        logger.info(
+            "MFR head (training-only): weight=%g target=%s levels=%s threshold=%g params=%d",
+            config.loss.mfr_weight,
+            config.loss.mfr_target,
+            config.loss.mfr_levels,
+            config.loss.mfr_mask_threshold,
+            sum(p.numel() for p in mfr_head.parameters()),
+        )
+    optimizer = build_optimizer(
+        student, config, extra_modules=() if mfr_head is None else (mfr_head,),
+    )
     lr_scheduler = build_lr_scheduler(optimizer, config)
 
     # Evaluation assembly: pair the existing AP50 metric implementation with
@@ -129,6 +143,7 @@ def build_training(
         scheduler=scheduler,
         evaluator=training_evaluator,
         lr_scheduler=lr_scheduler,
+        mfr_head=mfr_head,
     )
 
     # Return a ready-to-run object without starting training during assembly.

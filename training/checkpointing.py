@@ -21,6 +21,7 @@ def save_checkpoint(trainer, filename: str) -> None:
             "classification_init_mode": model_config.classification_init_mode.value,
         }},
         "student": trainer.student.state_dict(),
+        "mfr_head": None if getattr(trainer, "mfr_head", None) is None else trainer.mfr_head.state_dict(),
         "rgb_teacher": None if trainer.rgb_teacher is None else trainer.rgb_teacher.state_dict(),
         "ir_teacher": None if trainer.ir_teacher is None else trainer.ir_teacher.state_dict(),
         "optimizer": trainer.optimizer.state_dict(),
@@ -43,6 +44,8 @@ def load_checkpoint(trainer, path: str) -> None:
     """Restore saved state directly; model loading retains PyTorch's strict checks."""
     checkpoint = torch.load(path, map_location=trainer.device, weights_only=False)
     trainer.student.load_state_dict(checkpoint["student"])
+    if getattr(trainer, "mfr_head", None) is not None and checkpoint.get("mfr_head") is not None:
+        trainer.mfr_head.load_state_dict(checkpoint["mfr_head"])
     for name in ("rgb_teacher", "ir_teacher"):
         teacher = getattr(trainer, name)
         if teacher is not None:

@@ -56,10 +56,23 @@ class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
         return [base_lr * factor for base_lr in self.base_lrs]
 
 
-def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.SGD:
-    """Build D3T-style SGD over every trainable student parameter exactly once."""
+def build_optimizer(
+    model: nn.Module,
+    config: TrainingConfig,
+    *,
+    extra_modules=(),
+) -> torch.optim.SGD:
+    """Build D3T-style SGD over every trainable student (and training-only auxiliary) parameter once."""
 
-    parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+    seen = set()
+    parameters = []
+    for module in (model, *extra_modules):
+        if module is None:
+            continue
+        for parameter in module.parameters():
+            if parameter.requires_grad and id(parameter) not in seen:
+                seen.add(id(parameter))
+                parameters.append(parameter)
     if not parameters:
         raise ValueError("student model has no trainable parameters")
     settings = config.optimizer

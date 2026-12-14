@@ -32,6 +32,11 @@ class LossConfig:
     color_consistency_canonical_scale: float = 112.0
     color_consistency_grid_size: int = 3
     color_consistency_metric: str = "cosine"
+    # Asymmetric training-only Masked IR Feature Reconstruction (MFR) on MIC-masked ir_real views.
+    mfr_weight: float = 0.2
+    mfr_target: str = "dual"
+    mfr_levels: Tuple[str, ...] = ("p3", "p4", "p5")
+    mfr_mask_threshold: float = 0.5
 
     # Phase 1: Pure Supervised Warmup (RGB + GT)
     p1_sup_weight: float = 1.0
@@ -52,6 +57,7 @@ class LossConfig:
     def __post_init__(self):
         self.color_consistency_levels = tuple(self.color_consistency_levels)
         self.color_consistency_level_weights = tuple(self.color_consistency_level_weights)
+        self.mfr_levels = tuple(self.mfr_levels)
         for name in (
             "sup_weight_cls",
             "sup_weight_box",
@@ -59,6 +65,7 @@ class LossConfig:
             "color_consistency_weight",
             "gan_feature_consistency_weight",
             "feature_consistency_stage5_scale",
+            "mfr_weight",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
@@ -93,6 +100,20 @@ class LossConfig:
             raise ValueError("color_consistency_grid_size must be a positive integer")
         if self.color_consistency_metric not in {"cosine", "l1"}:
             raise ValueError("color_consistency_metric must be 'cosine' or 'l1'")
+        if self.mfr_target not in {"dual", "ir"}:
+            raise ValueError("mfr_target must be 'dual' or 'ir'")
+        if (
+            not self.mfr_levels
+            or len(set(self.mfr_levels)) != len(self.mfr_levels)
+            or any(level not in {"p3", "p4", "p5"} for level in self.mfr_levels)
+        ):
+            raise ValueError("mfr_levels must be unique P3-P5 names")
+        if (
+            isinstance(self.mfr_mask_threshold, bool)
+            or not math.isfinite(self.mfr_mask_threshold)
+            or not 0.0 < self.mfr_mask_threshold <= 1.0
+        ):
+            raise ValueError("mfr_mask_threshold must be finite and in (0, 1]")
 
     def get_phase_weights(self, phase: Phase) -> Tuple[float, float]:
         """Helper to retrieve (supervised_weight, distillation_weight) for a given phase."""

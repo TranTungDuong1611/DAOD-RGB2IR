@@ -25,6 +25,7 @@ from .detector_adapter import (
     AdapterOutput,
     DetectorAdapter,
     DistillationPair,
+    MaskedFeaturePair,
     ObjectFeaturePair,
     Predictions,
     SupervisedBatch,
@@ -348,6 +349,105 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
             s_context.transformed_targets,
             tuple(1.0 / (8 * 2 ** indices[level]) for level in levels),
             tuple(levels),
+        )
+
+    def prepare_masked_feature_reconstruction(
+        self,
+        student: AdapterOutput,
+        teachers: Sequence[AdapterOutput],
+        teacher_weights: Sequence[float],
+        mic_mask: Tensor,
+        *,
+        levels: Sequence[str],
+        mask_threshold: float,
+    ) -> MaskedFeaturePair:
+        """Align MIC pixel masks with FCOS P3-P5 features (padding regions stay unmasked)."""
+        import math
+
+        s_context = student.context
+        if not isinstance(s_context, FCOSAdapterContext):
+            raise ValueError("masked feature reconstruction requires FCOS student context")
+        if not teachers or len(teachers) != len(teacher_weights):
+            raise ValueError("masked feature reconstruction requires >=1 teacher matching teacher_weights")
+        weights = tuple(float(w) for w in teacher_weights)
+        if any(not math.isfinite(w) or w < 0.0 for w in weights) or sum(weights) <= 0.0:
+            raise ValueError("teacher_weights must be finite, non-negative with positive sum")
+        weight_sum = sum(weights)
+        norm_weights = tuple(w / weight_sum for w in weights)
+
+        if student.sample_ids is None:
+            raise ValueError("masked feature reconstruction requires sample IDs")
+        t_contexts = []
+        for teacher in teachers:
+            t_context = teacher.context
+            if not isinstance(t_context, FCOSAdapterContext):
+                raise ValueError("masked feature reconstruction requires FCOS teacher contexts")
+            if teacher.sample_ids is None or teacher.sample_ids != student.sample_ids:
+                raise ValueError("masked feature reconstruction requires corresponding sample IDs")
+            if (
+                s_context.original_image_sizes != t_context.original_image_sizes
+                or s_context.transformed_image_sizes != t_context.transformed_image_sizes
+                or s_context.transformed_images.tensors.shape != t_context.transformed_images.tensors.shape
+            ):
+                raise ValueError("masked feature reconstruction requires matching image sizes and resize")
+            t_contexts.append(t_context)
+
+        indices = {"p3": 0, "p4": 1, "p5": 2}
+        levels_t = tuple(levels)
+        if not levels_t or len(set(levels_t)) != len(levels_t) or any(level not in indices for level in levels_t):
+            raise ValueError("masked feature reconstruction supports unique P3-P5 levels")
+        if any(
+            indices[level] >= len(context.features)
+            for context in (s_context, *t_contexts)
+            for level in levels_t
+        ):
+            raise ValueError("missing FPN features for masked feature reconstruction")
+        if not math.isfinite(mask_threshold) or not 0.0 < mask_threshold <= 1.0:
+            raise ValueError("mask_threshold must be finite and in (0, 1]")
+
+        if mic_mask.ndim == 3:
+            mask_4d = mic_mask.unsqueeze(1)
+        elif mic_mask.ndim == 4 and mic_mask.shape[1] == 1:
+            mask_4d = mic_mask
+        else:
+            raise ValueError("mic_mask must have shape [B, 1, H, W] or [B, H, W]")
+
+        batch_size, _, pad_h, pad_w = s_context.transformed_images.tensors.shape
+        if mask_4d.shape[0] != batch_size:
+            raise ValueError("mic_mask batch size must match student batch size")
+        device = s_context.features[indices[levels_t[0]]].device
+        mask_4d = mask_4d.detach().to(device=device, dtype=torch.float32).clamp(0.0, 1.0)
+
+        aligned_mask = torch.zeros((batch_size, 1, pad_h, pad_w), device=device, dtype=torch.float32)
+        for img_idx, (orig_size, resized_size) in enumerate(
+            zip(s_context.original_image_sizes, s_context.transformed_image_sizes)
+        ):
+            orig_h, orig_w = orig_size
+            resized_h, resized_w = resized_size
+            if mask_4d.shape[-2] < orig_h or mask_4d.shape[-1] < orig_w:
+                raise ValueError("mic_mask spatial dimensions must cover original image size")
+            cropped = mask_4d[img_idx : img_idx + 1, :, :orig_h, :orig_w]
+            resized = F.interpolate(cropped, size=(resized_h, resized_w), mode="nearest")
+            aligned_mask[img_idx : img_idx + 1, :, :resized_h, :resized_w] = resized
+
+        student_feats = tuple(s_context.features[indices[level]] for level in levels_t)
+        teacher_feats = tuple(
+            tuple(t_context.features[indices[level]].detach() for level in levels_t)
+            for t_context in t_contexts
+        )
+        level_masks = tuple(
+            (
+                F.adaptive_avg_pool2d(aligned_mask, feat.shape[-2:]).squeeze(1)
+                >= float(mask_threshold)
+            )
+            for feat in student_feats
+        )
+        return MaskedFeaturePair(
+            student=student_feats,
+            teachers=teacher_feats,
+            teacher_weights=norm_weights,
+            masks=level_masks,
+            levels=levels_t,
         )
 
     def _match_anchors_to_targets(

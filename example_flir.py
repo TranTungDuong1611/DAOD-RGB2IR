@@ -116,6 +116,10 @@ def build_training_config(args) -> TrainingConfig:
             color_consistency_canonical_scale=args.color_consistency_canonical_scale,
             color_consistency_grid_size=args.color_consistency_grid_size,
             color_consistency_metric=args.color_consistency_metric,
+            mfr_weight=args.mfr_weight,
+            mfr_target=args.mfr_target,
+            mfr_levels=tuple(args.mfr_levels),
+            mfr_mask_threshold=args.mfr_mask_threshold,
         ),
         randommono_clahe_bezier=RandomMonoCLAHEBezierConfig(
             clahe_clip_limit=args.clahe_clip_limit,
@@ -448,6 +452,26 @@ def parse_args(argv=None):
         "--color-consistency-metric", choices=("cosine", "l1"),
         default=defaults.loss.color_consistency_metric,
         help="Distance metric on L2-normalized ROI features ('cosine' or 'l1')",
+    )
+    parser.add_argument(
+        "--mfr-weight", type=float,
+        default=defaults.loss.mfr_weight,
+        help="Weight for training-only Masked IR Feature Reconstruction (MFR) on MIC-masked ir_real; 0 disables",
+    )
+    parser.add_argument(
+        "--mfr-target", choices=("dual", "ir"),
+        default=defaults.loss.mfr_target,
+        help="Clean teacher target for MFR ('dual' blends IR+RGB teacher features; 'ir' uses IR teacher only)",
+    )
+    parser.add_argument(
+        "--mfr-levels", choices=("p3", "p4", "p5"), nargs="+",
+        default=defaults.loss.mfr_levels,
+        help="FPN levels reconstructed by training-only MFR head on ir_real",
+    )
+    parser.add_argument(
+        "--mfr-mask-threshold", type=float,
+        default=defaults.loss.mfr_mask_threshold,
+        help="Minimum MIC pixel coverage in an FPN cell to include it in MFR loss",
     )
     parser.add_argument("--hm-beta", type=float, default=defaults.distill.hm_beta)
     parser.add_argument("--un-regular-alpha", type=float, default=defaults.distill.un_regular_alpha)

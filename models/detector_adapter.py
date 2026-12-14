@@ -190,6 +190,17 @@ class ObjectFeaturePair:
     levels: Tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class MaskedFeaturePair:
+    """Aligned FPN features and per-level boolean MIC masks for MFR."""
+
+    student: Tuple[Tensor, ...]
+    teachers: Tuple[Tuple[Tensor, ...], ...]
+    teacher_weights: Tuple[float, ...]
+    masks: Tuple[Tensor, ...]
+    levels: Tuple[str, ...]
+
+
 class DetectorAdapter(nn.Module, ABC):
     """Adapter seam shared by detector families."""
 

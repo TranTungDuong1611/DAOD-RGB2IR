@@ -16,6 +16,7 @@ from models.detector_adapter import (
     DetectorCriterion,
     DistillationPair,
     DistillationSettings,
+    MaskedFeaturePair,
     ObjectFeaturePair,
     SupervisedBatch,
 )
@@ -377,6 +378,87 @@ class DetectionLossCriterion(DetectorCriterion):
         else:
             total = _zero_with_grad(*pair.student)
         return CriterionResult({"loss_color_consistency": total}, metrics)
+
+    def masked_feature_reconstruction(
+        self,
+        pair: MaskedFeaturePair,
+        projector,
+    ) -> CriterionResult:
+        """Self-supervised Cosine feature reconstruction on MIC-masked FPN cells.
+
+        Only the student FPN features and training-only ``projector`` receive gradients;
+        teacher features are detached. Supports single-teacher (IR) or convex-weighted
+        dual-teacher normalized feature targets.
+        """
+        count = len(pair.student)
+        if not count or len(pair.masks) != count or len(pair.levels) != count:
+            raise ValueError("masked feature reconstruction levels, features and masks must match")
+        if not pair.teachers or len(pair.teachers) != len(pair.teacher_weights):
+            raise ValueError("masked feature reconstruction requires >=1 teacher matching teacher_weights")
+        weights = tuple(float(w) for w in pair.teacher_weights)
+        if any(not math.isfinite(w) or w < 0.0 for w in weights) or sum(weights) <= 0.0:
+            raise ValueError("teacher_weights must be finite, non-negative with positive sum")
+        weight_sum = sum(weights)
+        norm_weights = tuple(w / weight_sum for w in weights)
+
+        reference = pair.student[0]
+        for level_idx, (s_feat, mask) in enumerate(zip(pair.student, pair.masks)):
+            if (
+                s_feat.ndim != 4
+                or not s_feat.is_floating_point()
+                or s_feat.device != reference.device
+                or s_feat.dtype != reference.dtype
+            ):
+                raise ValueError("masked feature reconstruction requires matched 4D float student features")
+            if mask.dtype != torch.bool or mask.shape != (s_feat.shape[0], s_feat.shape[2], s_feat.shape[3]):
+                raise ValueError("MFR mask must be a boolean [B, H, W] tensor matching feature size")
+            for t_tuple in pair.teachers:
+                if len(t_tuple) != count:
+                    raise ValueError("each teacher must provide features for every configured level")
+                t_feat = t_tuple[level_idx]
+                if (
+                    t_feat.shape != s_feat.shape
+                    or t_feat.device != s_feat.device
+                    or t_feat.dtype != s_feat.dtype
+                ):
+                    raise ValueError("teacher features must match student feature shape, device and dtype")
+
+        losses = []
+        actives = []
+        metrics = {}
+        total_masked = 0
+        for level_idx, (level, s_feat, mask) in enumerate(zip(pair.levels, pair.student, pair.masks)):
+            mask_dev = mask.to(device=s_feat.device)
+            masked_count = int(mask_dev.sum().item())
+            metrics[f"mfr_masked_cells_{level}"] = masked_count
+            total_masked += masked_count
+            if masked_count == 0:
+                loss = _zero_with_grad(s_feat)
+                actives.append(False)
+            else:
+                pred = projector(s_feat)
+                pred_norm = F.normalize(pred, dim=1, eps=1e-6)
+                with torch.no_grad():
+                    target_acc = None
+                    for t_tuple, w in zip(pair.teachers, norm_weights):
+                        if w == 0.0:
+                            continue
+                        t_unit = F.normalize(t_tuple[level_idx].detach(), dim=1, eps=1e-6)
+                        target_acc = w * t_unit if target_acc is None else target_acc + w * t_unit
+                    target_norm = F.normalize(target_acc, dim=1, eps=1e-6)
+                cos_dist = 1.0 - (pred_norm * target_norm).sum(dim=1)
+                loss = cos_dist[mask_dev].mean()
+                actives.append(True)
+            losses.append(loss)
+            metrics[f"mfr_loss_{level}"] = loss.detach()
+
+        metrics["mfr_masked_cells"] = total_masked
+        active_count = sum(1 for active in actives if active)
+        if active_count > 0:
+            total = sum(loss for loss, active in zip(losses, actives) if active) / active_count
+        else:
+            total = _zero_with_grad(*pair.student)
+        return CriterionResult({"loss_mfr": total}, metrics)
 
     @staticmethod
     def _supervised_tensors(batch: SupervisedBatch):

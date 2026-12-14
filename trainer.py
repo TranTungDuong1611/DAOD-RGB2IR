@@ -34,11 +34,13 @@ class CurriculumDomainAdaptationTrainer:
         scheduler: Any,
         evaluator: Any = None,
         lr_scheduler: Any = None,
+        mfr_head: Optional[nn.Module] = None,
     ) -> None:
         """Receive prepared models and an optimizer bound after device placement."""
         self.student = student
         self.rgb_teacher = rgb_teacher
         self.ir_teacher = ir_teacher
+        self.mfr_head = mfr_head
         self.optimizer = optimizer
         self.config = config
         self.device = torch.device(config.device)
@@ -77,6 +79,8 @@ class CurriculumDomainAdaptationTrainer:
 
     def train_one_iteration(self) -> Dict[str, Any]:
         self.student.train()
+        if self.mfr_head is not None:
+            self.mfr_head.train()
         plan = resolve_step(
             self.config, self.scheduler, self.global_step,
             ema_initialized=self.ema_initialized,
@@ -149,7 +153,17 @@ class CurriculumDomainAdaptationTrainer:
             and plan.privileged_rgb_distill_weight > 0.0
             and plan.distill_weight > 0.0
         )
+        use_mfr = (
+            plan.mfr_weight > 0.0
+            and self.mfr_head is not None
+            and data.get("mic_mask") is not None
+            and callable(
+                getattr(self.student.adapter, "prepare_masked_feature_reconstruction", None)
+            )
+        )
         rgb_reference_output = None
+        mfr_teacher_outputs = []
+        mfr_teacher_weights = []
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
             raise ValueError("teacher_distill_weights must match distillation entries")
@@ -163,6 +177,13 @@ class CurriculumDomainAdaptationTrainer:
             )
             if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
                 rgb_reference_output = teacher_output
+            if use_mfr:
+                if self.config.loss.mfr_target == "dual":
+                    mfr_teacher_outputs.append(teacher_output)
+                    mfr_teacher_weights.append(teacher_weight)
+                elif teacher_name == "ir":
+                    mfr_teacher_outputs.append(teacher_output)
+                    mfr_teacher_weights.append(1.0)
             losses.distill(
                 self.student,
                 student_output,
@@ -171,6 +192,20 @@ class CurriculumDomainAdaptationTrainer:
                 teacher_name=teacher_name,
                 phase_weight=plan.distill_weight * teacher_weight,
             )
+
+        if use_mfr and mfr_teacher_outputs:
+            losses.masked_feature_reconstruction(
+                self.student,
+                student_output,
+                mfr_teacher_outputs,
+                mfr_teacher_weights,
+                data["mic_mask"],
+                projector=self.mfr_head,
+                weight=plan.mfr_weight,
+                levels=self.config.loss.mfr_levels,
+                mask_threshold=self.config.loss.mfr_mask_threshold,
+            )
+        mfr_teacher_outputs.clear()
 
         # The reference is pure RGB from the same source geometry. When RGB
         # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse
@@ -221,9 +256,10 @@ class CurriculumDomainAdaptationTrainer:
         if total_loss.requires_grad and bool(torch.isfinite(total_loss).item()):
             total_loss.backward()
             if self.config.grad_clip > 0:
-                torch.nn.utils.clip_grad_norm_(
-                    self.student.parameters(), self.config.grad_clip
-                )
+                clip_params = list(self.student.parameters())
+                if self.mfr_head is not None:
+                    clip_params.extend(self.mfr_head.parameters())
+                torch.nn.utils.clip_grad_norm_(clip_params, self.config.grad_clip)
             self.optimizer.step()
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()

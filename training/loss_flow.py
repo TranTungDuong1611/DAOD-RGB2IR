@@ -85,6 +85,35 @@ class LossFlow:
             self.logs[name] = float(value.detach().item()) if isinstance(value, torch.Tensor) else value
         return result
 
+    def masked_feature_reconstruction(
+        self,
+        student,
+        student_output,
+        teacher_outputs,
+        teacher_weights,
+        mic_mask,
+        *,
+        projector,
+        weight: float,
+        levels,
+        mask_threshold: float,
+    ):
+        """Accumulate training-only Masked IR Feature Reconstruction loss on MIC cells."""
+        result = student.masked_feature_reconstruction_from_outputs(
+            student_output,
+            teacher_outputs,
+            teacher_weights,
+            mic_mask,
+            projector=projector,
+            levels=levels,
+            mask_threshold=mask_threshold,
+        )
+        for name, value in result.losses.items():
+            self._add(name, value, weight, name)
+        for name, value in result.metrics.items():
+            self.logs[name] = float(value.detach().item()) if isinstance(value, torch.Tensor) else value
+        return result
+
     def distill(
         self, student, student_output, teacher_output, settings,
         *, teacher_name: str, phase_weight: float,

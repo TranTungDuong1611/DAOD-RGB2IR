@@ -110,12 +110,15 @@ class RouteDataFlow:
             geometric_images, _, _ = self.augmentor.apply_weak_aug(images)
             teacher_images = geometric_images.clone()
             student_images = self.augmentor.apply_photometric_aug(geometric_images)
-            student_images = self.augmentor.apply_mic_mask(student_images)
+            student_images, mic_mask = self.augmentor.apply_mic_mask(
+                student_images, return_mask=True,
+            )
             # Publish aligned target views and identity without supervised GT.
             # The model keeps the baseline detector's existing forward interface.
             return {
                 "student_images": student_images,
                 "teacher_images": teacher_images,
+                "mic_mask": mic_mask,
                 "targets": None,
                 "sample_ids": sample_ids,
             }

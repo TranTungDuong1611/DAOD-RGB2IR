@@ -138,6 +138,28 @@ class DetectorWrapper(nn.Module):
             kwargs["metric"] = metric
         return self.criterion.color_consistency(pair, **kwargs)
 
+    def masked_feature_reconstruction_from_outputs(
+        self,
+        student_output,
+        teacher_outputs,
+        teacher_weights,
+        mic_mask,
+        *,
+        projector,
+        levels,
+        mask_threshold,
+    ) -> CriterionResult:
+        """Prepare aligned MIC masks + FPN features and delegate MFR loss to criterion."""
+        pair = self.adapter.prepare_masked_feature_reconstruction(
+            student_output,
+            teacher_outputs,
+            teacher_weights,
+            mic_mask,
+            levels=levels,
+            mask_threshold=mask_threshold,
+        )
+        return self.criterion.masked_feature_reconstruction(pair, projector)
+
     def forward(
         self,
         images: Sequence[Tensor] | Tensor,
