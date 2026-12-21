@@ -419,6 +419,7 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
         mask_4d = mask_4d.detach().to(device=device, dtype=torch.float32).clamp(0.0, 1.0)
 
         aligned_mask = torch.zeros((batch_size, 1, pad_h, pad_w), device=device, dtype=torch.float32)
+        valid_region = torch.zeros((batch_size, 1, pad_h, pad_w), device=device, dtype=torch.float32)
         for img_idx, (orig_size, resized_size) in enumerate(
             zip(s_context.original_image_sizes, s_context.transformed_image_sizes)
         ):
@@ -429,6 +430,7 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
             cropped = mask_4d[img_idx : img_idx + 1, :, :orig_h, :orig_w]
             resized = F.interpolate(cropped, size=(resized_h, resized_w), mode="nearest")
             aligned_mask[img_idx : img_idx + 1, :, :resized_h, :resized_w] = resized
+            valid_region[img_idx : img_idx + 1, :, :resized_h, :resized_w] = 1.0
 
         student_feats = tuple(s_context.features[indices[level]] for level in levels_t)
         teacher_feats = tuple(
@@ -442,12 +444,53 @@ class TorchvisionFCOSAdapter(DetectorAdapter):
             )
             for feat in student_feats
         )
+        # Extract per-level teacher foreground HM confidence maps (0 extra forward passes)
+        # and dilate 3x3 to cover object boundaries around FCOS center-sampled hotspots.
+        with torch.no_grad():
+            teacher_head_splits = []
+            for t_context in t_contexts:
+                cls_splits = t_context.raw_head_outputs["cls_logits"].detach().split(
+                    t_context.num_anchors_per_level, dim=1
+                )
+                qual_splits = t_context.raw_head_outputs["quality_logits"].detach().split(
+                    t_context.num_anchors_per_level, dim=1
+                )
+                teacher_head_splits.append((cls_splits, qual_splits))
+
+            fg_scores_list = []
+            for level_idx, level in enumerate(levels_t):
+                feat_idx = indices[level]
+                h, w_sp = student_feats[level_idx].shape[-2:]
+                valid_lvl = (
+                    F.adaptive_avg_pool2d(valid_region, (h, w_sp)).squeeze(1) > 0.0
+                ).to(dtype=torch.float32)
+                blended_hm = None
+                for (cls_splits, qual_splits), weight in zip(teacher_head_splits, norm_weights):
+                    if weight == 0.0:
+                        continue
+                    cls_lvl = cls_splits[feat_idx]
+                    qual_lvl = qual_splits[feat_idx]
+                    if cls_lvl.shape[1] % (h * w_sp) != 0:
+                        raise ValueError("teacher head logits do not align with FPN spatial shape")
+                    num_a = cls_lvl.shape[1] // (h * w_sp)
+                    cls_prob = cls_lvl.reshape(batch_size, h, w_sp, num_a, -1).sigmoid().amax(dim=-1)
+                    qual_prob = qual_lvl.reshape(batch_size, h, w_sp, num_a).sigmoid()
+                    hm_map = torch.sqrt((cls_prob * qual_prob).clamp_min(0.0)).amax(dim=-1)
+                    hm_map = hm_map.to(device=device, dtype=torch.float32)
+                    blended_hm = weight * hm_map if blended_hm is None else blended_hm + weight * hm_map
+                blended_hm = blended_hm * valid_lvl
+                fg_dilated = F.max_pool2d(
+                    blended_hm.unsqueeze(1), kernel_size=3, stride=1, padding=1
+                ).squeeze(1)
+                fg_scores_list.append(fg_dilated)
+
         return MaskedFeaturePair(
             student=student_feats,
             teachers=teacher_feats,
             teacher_weights=norm_weights,
             masks=level_masks,
             levels=levels_t,
+            fg_scores=tuple(fg_scores_list),
         )
 
     def _match_anchors_to_targets(

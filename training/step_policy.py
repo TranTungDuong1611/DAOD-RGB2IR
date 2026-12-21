@@ -268,7 +268,12 @@ def resolve_step(
         and config.aug.mic_prob > 0.0
         and config.aug.mic_mask_ratio > 0.0
     ):
-        mfr_weight = float(config.loss.mfr_weight)
+        mfr_stage_scale = (
+            config.loss.mfr_stage5_scale
+            if config.workflow == "gan_bridge" and stage == 4
+            else 1.0
+        )
+        mfr_weight = float(config.loss.mfr_weight) * float(mfr_stage_scale)
 
     if config.workflow == "gan_bridge" and stage == 0:
         ema_target = "rgb" if "rgb" in ready_after else None

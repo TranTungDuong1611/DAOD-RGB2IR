@@ -383,12 +383,16 @@ class DetectionLossCriterion(DetectorCriterion):
         self,
         pair: MaskedFeaturePair,
         projector,
+        *,
+        fg_threshold: float = LossConfig.mfr_fg_threshold,
+        bg_weight: float = LossConfig.mfr_bg_weight,
     ) -> CriterionResult:
-        """Self-supervised Cosine feature reconstruction on MIC-masked FPN cells.
+        """Foreground-guided Cosine feature reconstruction on MIC-masked FPN cells.
 
         Only the student FPN features and training-only ``projector`` receive gradients;
-        teacher features are detached. Supports single-teacher (IR) or convex-weighted
-        dual-teacher normalized feature targets.
+        teacher features and foreground guidance maps are detached. Empty background
+        regions below ``fg_threshold`` are suppressed (optionally receiving a bounded
+        ``bg_weight`` term that never dilutes foreground levels or inflates empty levels).
         """
         count = len(pair.student)
         if not count or len(pair.masks) != count or len(pair.levels) != count:
@@ -398,8 +402,16 @@ class DetectionLossCriterion(DetectorCriterion):
         weights = tuple(float(w) for w in pair.teacher_weights)
         if any(not math.isfinite(w) or w < 0.0 for w in weights) or sum(weights) <= 0.0:
             raise ValueError("teacher_weights must be finite, non-negative with positive sum")
+        if isinstance(fg_threshold, bool) or not math.isfinite(fg_threshold) or not 0.0 <= fg_threshold < 1.0:
+            raise ValueError("fg_threshold must be finite and in [0, 1)")
+        if isinstance(bg_weight, bool) or not math.isfinite(bg_weight) or not 0.0 <= bg_weight <= 1.0:
+            raise ValueError("bg_weight must be finite and in [0, 1]")
+        if pair.fg_scores is not None and len(pair.fg_scores) != count:
+            raise ValueError("masked feature reconstruction fg_scores must match levels")
         weight_sum = sum(weights)
         norm_weights = tuple(w / weight_sum for w in weights)
+        fg_thresh = float(fg_threshold)
+        bg_w = float(bg_weight)
 
         reference = pair.student[0]
         for level_idx, (s_feat, mask) in enumerate(zip(pair.student, pair.masks)):
@@ -412,6 +424,13 @@ class DetectionLossCriterion(DetectorCriterion):
                 raise ValueError("masked feature reconstruction requires matched 4D float student features")
             if mask.dtype != torch.bool or mask.shape != (s_feat.shape[0], s_feat.shape[2], s_feat.shape[3]):
                 raise ValueError("MFR mask must be a boolean [B, H, W] tensor matching feature size")
+            if pair.fg_scores is not None:
+                fg_score = pair.fg_scores[level_idx]
+                if (
+                    not fg_score.is_floating_point()
+                    or fg_score.shape != (s_feat.shape[0], s_feat.shape[2], s_feat.shape[3])
+                ):
+                    raise ValueError("MFR fg_scores must be float [B, H, W] tensors matching feature size")
             for t_tuple in pair.teachers:
                 if len(t_tuple) != count:
                     raise ValueError("each teacher must provide features for every configured level")
@@ -423,18 +442,32 @@ class DetectionLossCriterion(DetectorCriterion):
                 ):
                     raise ValueError("teacher features must match student feature shape, device and dtype")
 
-        losses = []
-        actives = []
+        fg_losses = []
+        bg_losses = []
         metrics = {}
         total_masked = 0
+        total_fg = 0
         for level_idx, (level, s_feat, mask) in enumerate(zip(pair.levels, pair.student, pair.masks)):
             mask_dev = mask.to(device=s_feat.device)
             masked_count = int(mask_dev.sum().item())
             metrics[f"mfr_masked_cells_{level}"] = masked_count
             total_masked += masked_count
-            if masked_count == 0:
-                loss = _zero_with_grad(s_feat)
-                actives.append(False)
+
+            if pair.fg_scores is not None:
+                fg_score = pair.fg_scores[level_idx].detach().to(device=s_feat.device, dtype=s_feat.dtype)
+            else:
+                fg_score = torch.ones_like(mask_dev, dtype=s_feat.dtype)
+
+            fg_mask = mask_dev & (fg_score >= fg_thresh)
+            bg_mask = mask_dev & (~fg_mask)
+            fg_count = int(fg_mask.sum().item())
+            metrics[f"mfr_fg_cells_{level}"] = fg_count
+            total_fg += fg_count
+
+            has_fg = fg_count > 0
+            has_bg = bg_w > 0.0 and bool(bg_mask.any().item())
+            if not has_fg and not has_bg:
+                level_loss = _zero_with_grad(s_feat)
             else:
                 pred = projector(s_feat)
                 pred_norm = F.normalize(pred, dim=1, eps=1e-6)
@@ -447,15 +480,33 @@ class DetectionLossCriterion(DetectorCriterion):
                         target_acc = w * t_unit if target_acc is None else target_acc + w * t_unit
                     target_norm = F.normalize(target_acc, dim=1, eps=1e-6)
                 cos_dist = 1.0 - (pred_norm * target_norm).sum(dim=1)
-                loss = cos_dist[mask_dev].mean()
-                actives.append(True)
-            losses.append(loss)
-            metrics[f"mfr_loss_{level}"] = loss.detach()
+                level_fg = None
+                level_bg = None
+                if has_fg:
+                    fg_weights = fg_score[fg_mask].clamp_min(1e-6)
+                    level_fg = (cos_dist[fg_mask] * fg_weights).sum() / fg_weights.sum()
+                    fg_losses.append(level_fg)
+                if has_bg:
+                    level_bg = cos_dist[bg_mask].mean()
+                    bg_losses.append(level_bg)
+                if level_fg is not None and level_bg is not None:
+                    level_loss = (level_fg + bg_w * level_bg) / (1.0 + bg_w)
+                elif level_fg is not None:
+                    level_loss = level_fg
+                else:
+                    level_loss = (bg_w / (1.0 + bg_w)) * level_bg
+            metrics[f"mfr_loss_{level}"] = level_loss.detach()
 
         metrics["mfr_masked_cells"] = total_masked
-        active_count = sum(1 for active in actives if active)
-        if active_count > 0:
-            total = sum(loss for loss, active in zip(losses, actives) if active) / active_count
+        metrics["mfr_fg_cells"] = total_fg
+        fg_avg = sum(fg_losses) / len(fg_losses) if fg_losses else None
+        bg_avg = sum(bg_losses) / len(bg_losses) if bg_losses else None
+        if fg_avg is not None and bg_avg is not None:
+            total = (fg_avg + bg_w * bg_avg) / (1.0 + bg_w)
+        elif fg_avg is not None:
+            total = fg_avg
+        elif bg_avg is not None:
+            total = (bg_w / (1.0 + bg_w)) * bg_avg
         else:
             total = _zero_with_grad(*pair.student)
         return CriterionResult({"loss_mfr": total}, metrics)

@@ -8,9 +8,12 @@ from torch import Tensor, nn
 
 
 class MaskedFeatureReconstructor(nn.Module):
-    """Residual predictor reconstructing clean teacher FPN features at MIC-masked cells.
+    """Dilated residual predictor reconstructing clean teacher FPN features at MIC-masked cells.
 
     - Shared across FPN levels (P3-P5) to preserve FCOS's shared feature space.
+    - Stacks local (d=1) and dilated (d=2) depthwise 3x3 convolutions before the
+      pointwise and final 3x3 projection (9x9 FPN receptive field) so masked cells
+      can gather unmasked surrounding context without blurring backbone boundaries.
     - Final projection conv is zero-initialized so the predictor starts cleanly at the
       identity mapping when unlabeled real-IR steps begin in Stage 3 (zero shock to
       pre-converged FPN features).
@@ -36,6 +39,11 @@ class MaskedFeatureReconstructor(nn.Module):
 
         self.block = nn.Sequential(
             nn.Conv2d(channels, channels, kernel_size=3, padding=1, groups=channels, bias=False),
+            nn.GroupNorm(groups, channels),
+            nn.GELU(),
+            nn.Conv2d(
+                channels, channels, kernel_size=3, padding=2, dilation=2, groups=channels, bias=False
+            ),
             nn.GroupNorm(groups, channels),
             nn.GELU(),
             nn.Conv2d(channels, channels, kernel_size=1, bias=False),

@@ -55,8 +55,8 @@ class AugConfig:
     contrast_mag:            float = 0.2   # ±20% contrast
     # Small-Patch Masked Image Consistency (applied to unlabeled ir_real student views)
     mic_prob:                float = 0.8
-    mic_patch_size:          int   = 32
-    mic_mask_ratio:          float = 0.35
+    mic_patch_size:          int   = 16
+    mic_mask_ratio:          float = 0.25
 
     def __post_init__(self):
         for name in (

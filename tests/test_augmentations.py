@@ -26,8 +26,8 @@ def test_aug_config_defaults_and_validation():
     assert defaults.contrast_prob == 0.5
     assert defaults.contrast_mag == 0.2
     assert defaults.mic_prob == 0.8
-    assert defaults.mic_patch_size == 32
-    assert defaults.mic_mask_ratio == 0.35
+    assert defaults.mic_patch_size == 16
+    assert defaults.mic_mask_ratio == 0.25
 
     invalid_cases = [
         {"hflip_prob": -0.1},
@@ -224,8 +224,8 @@ def test_cli_parses_mic_and_stage5_defaults_and_overrides():
     assert default_cfg.aug.brightness_prob == 0.5
     assert default_cfg.aug.contrast_prob == 0.5
     assert default_cfg.aug.mic_prob == 0.8
-    assert default_cfg.aug.mic_patch_size == 32
-    assert default_cfg.aug.mic_mask_ratio == 0.35
+    assert default_cfg.aug.mic_patch_size == 16
+    assert default_cfg.aug.mic_mask_ratio == 0.25
     assert default_cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
     assert default_cfg.loss.feature_consistency_stage5_scale == 0.5
 
@@ -233,12 +233,12 @@ def test_cli_parses_mic_and_stage5_defaults_and_overrides():
         "--data_root", "synthetic",
         "--blur-prob", "0.1",
         "--mic-prob", "0.6",
-        "--mic-patch-size", "16",
-        "--mic-mask-ratio", "0.25",
+        "--mic-patch-size", "32",
+        "--mic-mask-ratio", "0.35",
         "--feature-consistency-stage5-scale", "0.25",
     ]))
     assert custom_cfg.aug.blur_prob == 0.1
     assert custom_cfg.aug.mic_prob == 0.6
-    assert custom_cfg.aug.mic_patch_size == 16
-    assert custom_cfg.aug.mic_mask_ratio == 0.25
+    assert custom_cfg.aug.mic_patch_size == 32
+    assert custom_cfg.aug.mic_mask_ratio == 0.35
     assert custom_cfg.loss.feature_consistency_stage5_scale == 0.25

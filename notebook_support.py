@@ -46,9 +46,12 @@ def make_training_args(settings):
         "color_consistency_grid_size": "--color-consistency-grid-size",
         "color_consistency_metric": "--color-consistency-metric",
         "mfr_weight": "--mfr-weight",
+        "mfr_stage5_scale": "--mfr-stage5-scale",
         "mfr_target": "--mfr-target",
         "mfr_levels": "--mfr-levels",
         "mfr_mask_threshold": "--mfr-mask-threshold",
+        "mfr_fg_threshold": "--mfr-fg-threshold",
+        "mfr_bg_weight": "--mfr-bg-weight",
         "blur_prob": "--blur-prob",
         "brightness_prob": "--brightness-prob",
         "contrast_prob": "--contrast-prob",
@@ -279,8 +282,10 @@ def preflight(args, manifest=None):
         f"s0={config.loss.color_consistency_canonical_scale:g}, "
         f"grid={config.loss.color_consistency_grid_size}, "
         f"metric={config.loss.color_consistency_metric}) "
-        f"mfr=(w={config.loss.mfr_weight:g}, target={config.loss.mfr_target}, "
-        f"levels={config.loss.mfr_levels}, th={config.loss.mfr_mask_threshold:g}) "
+        f"mfr=(w={config.loss.mfr_weight:g}, s5={config.loss.mfr_stage5_scale:g}, "
+        f"target={config.loss.mfr_target}, levels={config.loss.mfr_levels}, "
+        f"mask_th={config.loss.mfr_mask_threshold:g}, fg_th={config.loss.mfr_fg_threshold:g}, "
+        f"bg_w={config.loss.mfr_bg_weight:g}) "
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "

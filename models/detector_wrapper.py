@@ -148,6 +148,8 @@ class DetectorWrapper(nn.Module):
         projector,
         levels,
         mask_threshold,
+        fg_threshold: float | None = None,
+        bg_weight: float | None = None,
     ) -> CriterionResult:
         """Prepare aligned MIC masks + FPN features and delegate MFR loss to criterion."""
         pair = self.adapter.prepare_masked_feature_reconstruction(
@@ -158,7 +160,12 @@ class DetectorWrapper(nn.Module):
             levels=levels,
             mask_threshold=mask_threshold,
         )
-        return self.criterion.masked_feature_reconstruction(pair, projector)
+        kwargs = {}
+        if fg_threshold is not None:
+            kwargs["fg_threshold"] = fg_threshold
+        if bg_weight is not None:
+            kwargs["bg_weight"] = bg_weight
+        return self.criterion.masked_feature_reconstruction(pair, projector, **kwargs)
 
     def forward(
         self,

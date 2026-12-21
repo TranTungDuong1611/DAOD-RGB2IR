@@ -204,6 +204,8 @@ class CurriculumDomainAdaptationTrainer:
                 weight=plan.mfr_weight,
                 levels=self.config.loss.mfr_levels,
                 mask_threshold=self.config.loss.mfr_mask_threshold,
+                fg_threshold=self.config.loss.mfr_fg_threshold,
+                bg_weight=self.config.loss.mfr_bg_weight,
             )
         mfr_teacher_outputs.clear()
 

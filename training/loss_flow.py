@@ -97,16 +97,25 @@ class LossFlow:
         weight: float,
         levels,
         mask_threshold: float,
+        fg_threshold: float | None = None,
+        bg_weight: float | None = None,
     ):
         """Accumulate training-only Masked IR Feature Reconstruction loss on MIC cells."""
+        kwargs = {
+            "projector": projector,
+            "levels": levels,
+            "mask_threshold": mask_threshold,
+        }
+        if fg_threshold is not None:
+            kwargs["fg_threshold"] = fg_threshold
+        if bg_weight is not None:
+            kwargs["bg_weight"] = bg_weight
         result = student.masked_feature_reconstruction_from_outputs(
             student_output,
             teacher_outputs,
             teacher_weights,
             mic_mask,
-            projector=projector,
-            levels=levels,
-            mask_threshold=mask_threshold,
+            **kwargs,
         )
         for name, value in result.losses.items():
             self._add(name, value, weight, name)

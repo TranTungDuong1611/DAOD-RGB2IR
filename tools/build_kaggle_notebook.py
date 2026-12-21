@@ -152,7 +152,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_mfr_11k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_mfr_v2_11k",
         "total_iters": defaults.total_iters,
         "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
@@ -178,9 +178,12 @@ def build_default_settings(project_root=None):
         "color_consistency_grid_size": defaults.loss.color_consistency_grid_size,
         "color_consistency_metric": defaults.loss.color_consistency_metric,
         "mfr_weight": defaults.loss.mfr_weight,
+        "mfr_stage5_scale": defaults.loss.mfr_stage5_scale,
         "mfr_target": defaults.loss.mfr_target,
         "mfr_levels": defaults.loss.mfr_levels,
         "mfr_mask_threshold": defaults.loss.mfr_mask_threshold,
+        "mfr_fg_threshold": defaults.loss.mfr_fg_threshold,
+        "mfr_bg_weight": defaults.loss.mfr_bg_weight,
         "bridge_ir_real_rgb_weights": defaults.gan_bridge.ir_real_rgb_teacher_weights,
         "bridge_inter_privileged_rgb_weights": defaults.gan_bridge.inter_privileged_rgb_weights,
         "bridge_ir_gan_privileged_rgb_weights": defaults.gan_bridge.ir_gan_privileged_rgb_weights,
@@ -298,19 +301,19 @@ def build_notebook(project_root, output_path=None):
     manifest = {name: {k: v for k, v in item.items() if k != "source"} for name, item in sources.items()}
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + Masked IR Feature Reconstruction (11k)
+        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + Foreground-Guided MFR v2 (11k)
 
         Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
         and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU**,
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/mfr-ir-11k`.
+        Branch: `mfr-v2`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 11,000 iters, stage ends `1500 / 3500 / 6000 / 9000 / 11000`):**
           Stage 1 `10:0:0:0` (1.5k) → Stage 2 `5:3:2:0` (2k) → Stage 3 `3:3:3:1` (2.5k) → Stage 4 `2:2:4:2` (3k) → Stage 5 `2:1:3:4` (2k).
-        - **Asymmetric Training-Only Masked IR Feature Reconstruction (`MFR`, 0 extra forward passes, 0 inference overhead):**
-          attaches a lightweight zero-initialized shared residual predictor (`MaskedFeatureReconstructor`, ~0.66M params, omitted from EMA teachers and discarded at inference) on the student's FPN `P3–P5` features during unlabeled `ir_real` steps to reconstruct clean teacher FPN features (default `mfr_target="dual"` convex-blending `T_ir` + `T_rgb` normalized directions, `mfr_weight=0.2`, Cosine distance) strictly on MIC-masked cells (`coverage >= 0.5`, padding excluded).
+        - **Asymmetric Training-Only Foreground-Guided Masked IR Feature Reconstruction (`MFR v2`, 0 extra forward passes, 0 inference overhead):**
+          attaches a lightweight zero-initialized shared dilated residual predictor (`MaskedFeatureReconstructor`, ~0.66M params, `9×9` FPN receptive field, omitted from EMA teachers and discarded at inference) on student `P3–P5` features during unlabeled `ir_real` steps to reconstruct clean **`ir_teacher` (`mfr_target="ir"`)** FPN features (`mfr_weight=0.1`, `×0.5` in Stage 5, Cosine distance) strictly on MIC-masked foreground cells (`coverage >= 0.5`, 3×3-dilated teacher HM confidence `>= 0.15`, `mfr_bg_weight=0.0`, padding excluded).
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
@@ -318,7 +321,7 @@ def build_notebook(project_root, output_path=None):
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
           canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
-        - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
+        - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Refined Small-Patch MIC (`p=0.8, patch=16, ratio=0.25`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
         - **Training from scratch (`resume=None`), 11,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
@@ -345,12 +348,13 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/mfr-ir-11k` with Kaggle FLIR and F-LSeSim weights
+        Defaults match `mfr-v2` with Kaggle FLIR and F-LSeSim weights
         (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
         Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
         modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
         raise `batch_size` to `8` on 24GB+ GPUs. Set `mfr_weight=0.0` to ablate MFR
-        completely, or toggle `mfr_target="ir"` vs `"dual"`. `eval_model_key="all"`
+        completely, toggle `mfr_target="ir"` vs `"dual"`, or adjust `mfr_fg_threshold`,
+        `mfr_bg_weight`, and `mfr_stage5_scale`. `eval_model_key="all"`
         evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training
         (pure FCOS models with zero MFR deployment overhead). Set `resume` to continue
         an interrupted run, or keep `None` to train from scratch.
@@ -447,7 +451,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/mfr-ir-11k",
+            "flir_base_ref": "mfr-v2",
         },
         "cells": cells,
     }

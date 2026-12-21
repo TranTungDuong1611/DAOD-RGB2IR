@@ -32,11 +32,14 @@ class LossConfig:
     color_consistency_canonical_scale: float = 112.0
     color_consistency_grid_size: int = 3
     color_consistency_metric: str = "cosine"
-    # Asymmetric training-only Masked IR Feature Reconstruction (MFR) on MIC-masked ir_real views.
-    mfr_weight: float = 0.2
-    mfr_target: str = "dual"
+    # Asymmetric training-only Foreground-Guided Masked IR Feature Reconstruction (MFR v2) on MIC-masked ir_real views.
+    mfr_weight: float = 0.1
+    mfr_stage5_scale: float = 0.5
+    mfr_target: str = "ir"
     mfr_levels: Tuple[str, ...] = ("p3", "p4", "p5")
     mfr_mask_threshold: float = 0.5
+    mfr_fg_threshold: float = 0.15
+    mfr_bg_weight: float = 0.0
 
     # Phase 1: Pure Supervised Warmup (RGB + GT)
     p1_sup_weight: float = 1.0
@@ -66,6 +69,7 @@ class LossConfig:
             "gan_feature_consistency_weight",
             "feature_consistency_stage5_scale",
             "mfr_weight",
+            "mfr_stage5_scale",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
@@ -114,6 +118,18 @@ class LossConfig:
             or not 0.0 < self.mfr_mask_threshold <= 1.0
         ):
             raise ValueError("mfr_mask_threshold must be finite and in (0, 1]")
+        if (
+            isinstance(self.mfr_fg_threshold, bool)
+            or not math.isfinite(self.mfr_fg_threshold)
+            or not 0.0 <= self.mfr_fg_threshold < 1.0
+        ):
+            raise ValueError("mfr_fg_threshold must be finite and in [0, 1)")
+        if (
+            isinstance(self.mfr_bg_weight, bool)
+            or not math.isfinite(self.mfr_bg_weight)
+            or not 0.0 <= self.mfr_bg_weight <= 1.0
+        ):
+            raise ValueError("mfr_bg_weight must be finite and in [0, 1]")
 
     def get_phase_weights(self, phase: Phase) -> Tuple[float, float]:
         """Helper to retrieve (supervised_weight, distillation_weight) for a given phase."""

@@ -125,9 +125,12 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["color_consistency_grid_size"], defaults.loss.color_consistency_grid_size)
         self.assertEqual(SETTINGS["color_consistency_metric"], defaults.loss.color_consistency_metric)
         self.assertEqual(SETTINGS["mfr_weight"], defaults.loss.mfr_weight)
+        self.assertEqual(SETTINGS["mfr_stage5_scale"], defaults.loss.mfr_stage5_scale)
         self.assertEqual(SETTINGS["mfr_target"], defaults.loss.mfr_target)
         self.assertEqual(SETTINGS["mfr_levels"], defaults.loss.mfr_levels)
         self.assertEqual(SETTINGS["mfr_mask_threshold"], defaults.loss.mfr_mask_threshold)
+        self.assertEqual(SETTINGS["mfr_fg_threshold"], defaults.loss.mfr_fg_threshold)
+        self.assertEqual(SETTINGS["mfr_bg_weight"], defaults.loss.mfr_bg_weight)
         self.assertEqual(SETTINGS["bridge_phase_fractions"], defaults.bridge_schedule.phase_fractions)
         self.assertEqual(
             SETTINGS["bridge_ir_real_rgb_weights"],
@@ -230,10 +233,13 @@ assert cfg.loss.color_consistency_assignment == "fpn_canonical"
 assert cfg.loss.color_consistency_canonical_scale == 112.0
 assert cfg.loss.color_consistency_grid_size == 3
 assert cfg.loss.color_consistency_metric == "cosine"
-assert cfg.loss.mfr_weight == 0.2
-assert cfg.loss.mfr_target == "dual"
+assert cfg.loss.mfr_weight == 0.1
+assert cfg.loss.mfr_stage5_scale == 0.5
+assert cfg.loss.mfr_target == "ir"
 assert cfg.loss.mfr_levels == ("p3", "p4", "p5")
 assert cfg.loss.mfr_mask_threshold == 0.5
+assert cfg.loss.mfr_fg_threshold == 0.15
+assert cfg.loss.mfr_bg_weight == 0.0
 assert cfg.model.center_sampling_radius == 1.5
 assert cfg.loss.sup_box_loss_type == "giou"
 assert cfg.distill.class_balance_min_share == 0.15
@@ -244,8 +250,8 @@ assert cfg.aug.blur_prob == 0.25
 assert cfg.aug.brightness_prob == 0.5
 assert cfg.aug.contrast_prob == 0.5
 assert cfg.aug.mic_prob == 0.8
-assert cfg.aug.mic_patch_size == 32
-assert cfg.aug.mic_mask_ratio == 0.35
+assert cfg.aug.mic_patch_size == 16
+assert cfg.aug.mic_mask_ratio == 0.25
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
 assert cfg.optimizer.min_lr_ratio == 0.25
@@ -372,9 +378,12 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "color_consistency_grid_size": 1,
             "color_consistency_metric": "l1",
             "mfr_weight": 0.15,
-            "mfr_target": "ir",
+            "mfr_stage5_scale": 0.25,
+            "mfr_target": "dual",
             "mfr_levels": ("p3", "p4"),
             "mfr_mask_threshold": 0.75,
+            "mfr_fg_threshold": 0.2,
+            "mfr_bg_weight": 0.05,
             "center_sampling_radius": 2.0,
             "sup_box_loss_type": "iou",
             "kd_class_balance_share": 0.1,
@@ -384,8 +393,8 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "brightness_prob": 0.4,
             "contrast_prob": 0.45,
             "mic_prob": 0.65,
-            "mic_patch_size": 16,
-            "mic_mask_ratio": 0.25,
+            "mic_patch_size": 32,
+            "mic_mask_ratio": 0.35,
             "lr_decay_start_fraction": 0.7,
             "min_lr_ratio": 0.2,
             "bridge_ratios": ((10, 0, 0, 0), (5, 3, 2, 0), (3, 3, 3, 1), (2, 2, 4, 2), (2, 1, 3, 4)),
@@ -416,9 +425,12 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.color_consistency_grid_size, 1)
         self.assertEqual(cfg.loss.color_consistency_metric, "l1")
         self.assertEqual(cfg.loss.mfr_weight, 0.15)
-        self.assertEqual(cfg.loss.mfr_target, "ir")
+        self.assertEqual(cfg.loss.mfr_stage5_scale, 0.25)
+        self.assertEqual(cfg.loss.mfr_target, "dual")
         self.assertEqual(cfg.loss.mfr_levels, ("p3", "p4"))
         self.assertEqual(cfg.loss.mfr_mask_threshold, 0.75)
+        self.assertEqual(cfg.loss.mfr_fg_threshold, 0.2)
+        self.assertEqual(cfg.loss.mfr_bg_weight, 0.05)
         self.assertEqual(cfg.model.center_sampling_radius, 2.0)
         self.assertEqual(cfg.loss.sup_box_loss_type, "iou")
         self.assertEqual(cfg.distill.class_balance_min_share, 0.1)
@@ -428,8 +440,8 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.aug.brightness_prob, 0.4)
         self.assertEqual(cfg.aug.contrast_prob, 0.45)
         self.assertEqual(cfg.aug.mic_prob, 0.65)
-        self.assertEqual(cfg.aug.mic_patch_size, 16)
-        self.assertEqual(cfg.aug.mic_mask_ratio, 0.25)
+        self.assertEqual(cfg.aug.mic_patch_size, 32)
+        self.assertEqual(cfg.aug.mic_mask_ratio, 0.35)
         self.assertEqual(cfg.optimizer.cosine_decay_start_fraction, 0.7)
         self.assertEqual(cfg.optimizer.min_lr_ratio, 0.2)
         self.assertEqual(cfg.bridge_schedule.phase_fractions, (0.1, 0.3, 0.5, 0.7, 1.0))

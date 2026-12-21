@@ -97,11 +97,15 @@ def build_training(
     if mfr_head is not None:
         mfr_head = mfr_head.to(device)
         logger.info(
-            "MFR head (training-only): weight=%g target=%s levels=%s threshold=%g params=%d",
+            "MFR head (training-only): weight=%g stage5_scale=%g target=%s levels=%s "
+            "mask_th=%g fg_th=%g bg_w=%g params=%d",
             config.loss.mfr_weight,
+            config.loss.mfr_stage5_scale,
             config.loss.mfr_target,
             config.loss.mfr_levels,
             config.loss.mfr_mask_threshold,
+            config.loss.mfr_fg_threshold,
+            config.loss.mfr_bg_weight,
             sum(p.numel() for p in mfr_head.parameters()),
         )
     optimizer = build_optimizer(

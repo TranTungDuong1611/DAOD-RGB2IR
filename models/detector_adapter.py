@@ -192,13 +192,14 @@ class ObjectFeaturePair:
 
 @dataclass(frozen=True)
 class MaskedFeaturePair:
-    """Aligned FPN features and per-level boolean MIC masks for MFR."""
+    """Aligned FPN features, per-level MIC masks, and optional teacher foreground maps for MFR."""
 
     student: Tuple[Tensor, ...]
     teachers: Tuple[Tuple[Tensor, ...], ...]
     teacher_weights: Tuple[float, ...]
     masks: Tuple[Tensor, ...]
     levels: Tuple[str, ...]
+    fg_scores: Optional[Tuple[Tensor, ...]] = None
 
 
 class DetectorAdapter(nn.Module, ABC):
