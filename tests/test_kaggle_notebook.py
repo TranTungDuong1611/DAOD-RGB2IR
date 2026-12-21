@@ -101,6 +101,8 @@ class KaggleNotebookTests(unittest.TestCase):
             "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
         )
         self.assertEqual(SETTINGS["workflow"], "gan_bridge")
+        self.assertEqual(SETTINGS["backbone"], defaults.model.backbone)
+        self.assertEqual(SETTINGS["backbone"], "vgg16")
         self.assertEqual(SETTINGS["teacher_mode"], defaults.teacher_mode)
         self.assertEqual(SETTINGS["intermediate_domain"], defaults.intermediate_domain)
         self.assertEqual(SETTINGS["clahe_clip_limit"], defaults.randommono_clahe_bezier.clahe_clip_limit)
@@ -163,6 +165,7 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(defaults.distill.ir_teacher.phase2, (0.005, 0.50))
         self.assertEqual(defaults.distill.ir_teacher.phase3, (0.015, 0.35))
         self.assertEqual(defaults.distill.ir_teacher.phase4, (0.030, 0.25))
+        self.assertEqual(SETTINGS["bridge_phase_fractions"], defaults.bridge_schedule.phase_fractions)
         # Notebook teacher thresholds match canonical codebase defaults.
         self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase2"], defaults.distill.rgb_teacher.phase2)
         self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase3"], defaults.distill.rgb_teacher.phase3)
@@ -206,6 +209,9 @@ with notebook_support.teacher_threshold_overrides(ns["SETTINGS"]):
 restored_cfg = example_flir.build_training_config(train_args)
 assert restored_cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.workflow == "gan_bridge"
+assert cfg.model.backbone == "vgg16"
+assert cfg.model.weights == "DEFAULT"
+assert cfg.model.pretrained_backbone is True
 assert cfg.teacher_mode == "two_teacher"
 assert cfg.intermediate_domain == "randommono_clahe_bezier"
 assert cfg.gan_bridge.checkpoint == "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth"
@@ -238,8 +244,10 @@ assert cfg.aug.mic_patch_size == 32
 assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
-assert cfg.optimizer.min_lr_ratio == 0.25
-assert cfg.total_iters == 10000
+assert cfg.optimizer.min_lr_ratio == 0.1
+assert cfg.total_iters == 16000
+assert cfg.bridge_schedule.phase_ends(cfg.total_iters) == (4000, 7000, 10000, 13500, 16000)
+assert cfg.ema.start_steps == 2000
 assert cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
 assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
@@ -343,6 +351,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         args = make_training_args({
             "data_root": "unused",
             "output_dir": "out",
+            "backbone": "resnet50",
             "workflow": "gan_bridge",
             "gan_weights": "/kaggle/input/flsesim/flsesim_resume_latest.pth",
             "intermediate_domain": "randommono_clahe_bezier",
@@ -384,6 +393,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "bridge_ir_gan_privileged_rgb_weights": (0.0, 0.3, 0.2, 0.1, 0.05),
         })
         cfg = build_training_config(args)
+        self.assertEqual(cfg.model.backbone, "resnet50")
         self.assertEqual(cfg.workflow, "gan_bridge")
         self.assertEqual(cfg.gan_bridge.checkpoint, "/kaggle/input/flsesim/flsesim_resume_latest.pth")
         self.assertEqual(cfg.randommono_clahe_bezier.clahe_clip_limit, 2.5)

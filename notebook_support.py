@@ -23,6 +23,7 @@ def make_training_args(settings):
         "batch_size": "--batch_size",
         "eval_batch_size": "--eval_batch_size",
         "workers": "--workers",
+        "backbone": "--backbone",
         "weights": "--weights",
         "device": "--device",
         "teacher_mode": "--teacher-mode",
@@ -230,7 +231,13 @@ def preflight(args, manifest=None):
 
     # Resolve weights up front. Keep model factory initialization unchanged.
     try:
-        if config.model.weights:
+        if config.model.backbone == "vgg16":
+            if config.model.weights or config.model.pretrained_backbone:
+                from torchvision.models import VGG16_Weights
+
+                state = VGG16_Weights.IMAGENET1K_V1.get_state_dict(progress=True, check_hash=True)
+                del state
+        elif config.model.weights:
             from torchvision.models.detection import FCOS_ResNet50_FPN_Weights
 
             state = FCOS_ResNet50_FPN_Weights.DEFAULT.get_state_dict(progress=True, check_hash=True)
@@ -263,7 +270,9 @@ def preflight(args, manifest=None):
         **counts,
     })
     print(
-        f"Training: workflow={config.workflow} total_iters={config.total_iters} "
+        f"Training: workflow={config.workflow} backbone={config.model.backbone} "
+        f"total_iters={config.total_iters} "
+        f"bridge_stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
         f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "

@@ -152,12 +152,14 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_10k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_vgg16_16k",
         "total_iters": defaults.total_iters,
+        "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
         "eval_batch_size": defaults.loader.eval.batch_size,
         "workers": 0,
         "device": defaults.device,
+        "backbone": defaults.model.backbone,
         "weights": defaults.model.weights,
         "workflow": "gan_bridge",
         "teacher_mode": defaults.teacher_mode,
@@ -300,10 +302,11 @@ def build_notebook(project_root, output_path=None):
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/privileged-rgb-kd`.
+        Branch: `feat/privileged-rgb-kd-vgg16`.
+        - **Detector backbone:** `vgg16` (ImageNet `VGG16_Weights.IMAGENET1K_V1` pretrained backbone, `trainable_backbone_layers=3` freezing conv1–conv2, FPN P3–P7 tapped at `conv4_3 / conv5_3 / pool5` (`{"22", "29", "30"}`, 512 ch); switchable to `resnet50` via `SETTINGS["backbone"]`).
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
-        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
-          Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
+        - **16,000-step 5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
+          Stage 1 (`0→4,000`, 4.0k) `10:0:0:0` → Stage 2 (`4,000→7,000`, 3.0k) `5:3:2:0` → Stage 3 (`7,000→10,000`, 3.0k) `3:3:3:1` → Stage 4 (`10,000→13,500`, 3.5k) `2:2:4:2` → Stage 5 (`13,500→16,000`, 2.5k) `2:1:3:4` (Phase 1 = 4.0k, Phase 2 = 3.0k, Phase 3 = 6.5k, Phase 4 = 2.5k; `ema_start = 2000`, `min_lr_ratio = 0.1`).
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
@@ -314,7 +317,7 @@ def build_notebook(project_root, output_path=None):
         - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
-        - **Training from scratch (`resume=None`), 10,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
+        - **Training from scratch (`resume=None`), 16,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),
         _cell('''
@@ -338,7 +341,7 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` with Kaggle FLIR and F-LSeSim weights
+        Defaults match `feat/privileged-rgb-kd-vgg16` (`backbone="vgg16"` with ImageNet pretrained weights) with Kaggle FLIR and F-LSeSim weights
         (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
         Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
         modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
@@ -440,7 +443,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/privileged-rgb-kd",
+            "flir_base_ref": "feat/privileged-rgb-kd-vgg16",
         },
         "cells": cells,
     }
