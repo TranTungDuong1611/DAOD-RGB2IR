@@ -13,7 +13,11 @@ from models.fcos_models import (
     build_fcos_trio,
 )
 from models.fcos_adapter import ClassificationInitMode
-from torchvision.models.detection import fcos_resnet50_fpn
+from torchvision.models import VGG16_Weights, vgg16
+from torchvision.models.detection import (
+    FCOS_ResNet50_FPN_Weights,
+    fcos_resnet50_fpn,
+)
 
 
 def build_config(
@@ -186,6 +190,87 @@ class FactoryTests(unittest.TestCase):
         self.assertIsNotNone(rgb_teacher)
         self.assertIsNone(ir_teacher)
         self.assertFalse(rgb_teacher.training)
+
+    def test_backbone_config_validation_and_weight_resolution(self):
+        with self.assertRaises(ValueError):
+            FCOSModelConfig(backbone="mobilenet")
+
+        calls = {}
+
+        def capture_builder(**kwargs):
+            calls.clear()
+            calls.update(kwargs)
+            return fcos_resnet50_fpn(
+                weights=None, weights_backbone=None, num_classes=91,
+                min_size=64, max_size=128,
+            )
+
+        vgg_cfg = TrainingConfig(
+            model=FCOSModelConfig(backbone="vgg16", weights="DEFAULT", min_sizes=(64,), max_size=128),
+            device="cpu",
+        )
+        build_fcos_model(vgg_cfg, detector_builder=capture_builder)
+        self.assertIsNone(calls["weights"])
+        self.assertEqual(calls["weights_backbone"], VGG16_Weights.IMAGENET1K_V1)
+
+        res_cfg = TrainingConfig(
+            model=FCOSModelConfig(backbone="resnet50", weights="DEFAULT", min_sizes=(64,), max_size=128),
+            device="cpu",
+        )
+        build_fcos_model(res_cfg, detector_builder=capture_builder)
+        self.assertEqual(calls["weights"], FCOS_ResNet50_FPN_Weights.DEFAULT)
+        self.assertIsNone(calls["weights_backbone"])
+
+    def test_vgg16_fpn_detector_builds_runs_forward_and_freezes_early_stages(self):
+        cfg = TrainingConfig(
+            model=FCOSModelConfig(
+                backbone="vgg16",
+                weights=None,
+                pretrained_backbone=False,
+                min_sizes=(64,),
+                max_size=128,
+            ),
+            device="cpu",
+        )
+        wrapper = build_fcos_model(cfg)
+        wrapper.train()
+        images = [torch.rand(3, 64, 64)]
+        targets = [{"boxes": torch.tensor([[8.0, 8.0, 40.0, 40.0]]), "labels": torch.tensor([0])}]
+        output = wrapper.raw(images, targets, sample_ids=("s0",), resize_short_edge=64)
+        self.assertEqual(len(output.context.num_anchors_per_level), 5)
+        self.assertEqual(output.context.num_anchors_per_level, (64, 16, 4, 1, 1))
+        self.assertEqual([f.shape for f in output.context.features], [
+            torch.Size([1, 256, 8, 8]),
+            torch.Size([1, 256, 4, 4]),
+            torch.Size([1, 256, 2, 2]),
+        ])
+        sup = wrapper.supervised_from_output(output, targets)
+        self.assertTrue(all(torch.isfinite(loss) for loss in sup.losses.values()))
+        # Verify autograd works cleanly with conv4_3 / conv5_3 / pool5 taps (no inplace ReLU error).
+        sum(sup.losses.values()).backward()
+        self.assertEqual(
+            wrapper.adapter.detector.backbone.body.return_layers,
+            {"22": "0", "29": "1", "30": "2"},
+        )
+        self.assertEqual(
+            [block[0].in_channels for block in wrapper.adapter.detector.backbone.fpn.inner_blocks],
+            [512, 512, 512],
+        )
+
+        # Verify stage freezing with pretrained ImageNet weights without downloading.
+        with mock.patch("models.fcos_models.vgg16", return_value=vgg16(weights=None)):
+            detector = fcos_models.fcos_vgg16_fpn(
+                weights_backbone=VGG16_Weights.IMAGENET1K_V1,
+                trainable_backbone_layers=3,
+                min_size=64,
+                max_size=128,
+            )
+        body = detector.backbone.body
+        # First 2 stages (indices 0..9: conv1, conv2) frozen; stages 3..5 (10..30) trainable.
+        self.assertFalse(body["0"].weight.requires_grad)
+        self.assertFalse(body["7"].weight.requires_grad)
+        self.assertTrue(body["10"].weight.requires_grad)
+        self.assertTrue(body["28"].weight.requires_grad)
 
 if __name__ == '__main__':
     unittest.main()

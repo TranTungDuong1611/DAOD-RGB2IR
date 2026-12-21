@@ -21,6 +21,7 @@ from config import (
     Phase,
     PseudoLabelEvalConfig,
     RandomMonoCLAHEBezierConfig,
+    SUPPORTED_BACKBONES,
     TrainLoaderConfig,
     TrainingConfig,
 )
@@ -61,6 +62,7 @@ def build_training_config(args) -> TrainingConfig:
         model=FCOSModelConfig(
             num_classes=NUM_CLASSES,
             class_names=tuple(FLIR_CLASSES),
+            backbone=args.backbone,
             weights=args.weights,
             classification_init_mode=ClassificationInitMode(
                 args.classification_init
@@ -175,9 +177,10 @@ def main(args) -> None:
     logger.info("Training log -> %s", log_path)
     device = torch.device(config.device)
     logger.info(
-        "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d",
+        "FLIR D3T: workflow=%s teacher_mode=%s backbone=%s mode=%s weights=%s device=%s total_iters=%d",
         config.workflow,
         config.teacher_mode,
+        config.model.backbone,
         config.model.classification_init_mode.value,
         config.model.weights or "none",
         device,
@@ -319,12 +322,18 @@ def parse_args(argv=None):
     parser.add_argument("--nms_thresh", type=float, default=defaults.model.nms_thresh)
     parser.add_argument("--topk_candidates", type=int, default=defaults.model.topk_candidates)
     parser.add_argument("--detections_per_img", type=int, default=defaults.model.detections_per_img)
+    parser.add_argument(
+        "--backbone",
+        choices=SUPPORTED_BACKBONES,
+        default=defaults.model.backbone,
+        help="FCOS backbone architecture ('resnet50' or 'vgg16')",
+    )
     parser.add_argument("--trainable_backbone_layers", type=int, default=defaults.model.trainable_backbone_layers)
     parser.add_argument(
         "--weights",
         choices=("DEFAULT", "none"),
         default=defaults.model.weights,
-        help="Torchvision FCOS COCO weights or none",
+        help="Pretrained weights ('DEFAULT': COCO FCOS for resnet50 / ImageNet backbone for vgg16; or 'none')",
     )
     parser.add_argument(
         "--pretrained-backbone",

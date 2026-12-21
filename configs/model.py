@@ -6,11 +6,15 @@ from typing import Optional, Tuple
 from .types import ClassificationInitMode
 
 
+SUPPORTED_BACKBONES = ("resnet50", "vgg16")
+
+
 @dataclass
 class FCOSModelConfig:
     """Effective Torchvision FCOS model settings."""
     num_classes: int = 3
     class_names: Tuple[str, ...] = ("person", "car", "bicycle")
+    backbone: str = "vgg16"
     weights: Optional[str] = "DEFAULT"
     classification_init_mode: ClassificationInitMode = ClassificationInitMode.COCO_TOWER
     pretrained_backbone: Optional[bool] = None
@@ -29,6 +33,9 @@ class FCOSModelConfig:
     vfl_weight_type: str = "iou"
 
     def __post_init__(self):
+        self.backbone = str(self.backbone).strip().lower()
+        if self.backbone not in SUPPORTED_BACKBONES:
+            raise ValueError(f"backbone must be one of {SUPPORTED_BACKBONES}")
         if isinstance(self.weights, str) and self.weights.strip().lower() in {"none", ""}:
             self.weights = None
         if self.pretrained_backbone is None:
@@ -58,4 +65,4 @@ class FCOSModelConfig:
             raise ValueError("detection top-k values must be positive")
 
 
-__all__ = ['FCOSModelConfig']
+__all__ = ['FCOSModelConfig', 'SUPPORTED_BACKBONES']

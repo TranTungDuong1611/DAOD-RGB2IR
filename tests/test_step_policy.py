@@ -45,7 +45,7 @@ def test_curriculum_resolves_physical_source_and_teacher_policy(
 
 
 def test_baseline_remains_supervised_after_the_curriculum_warmup():
-    config = TrainingConfig(workflow="rgb_baseline", ema=EMAConfig(start_steps=0))
+    config = TrainingConfig(workflow="rgb_baseline", total_iters=10000, ema=EMAConfig(start_steps=0))
     plan = policy.resolve_step(config, CurriculumScheduler(config), 9000, ema_initialized=False)
 
     assert plan.phase is Phase.PHASE4_IR_FOCUS
@@ -66,7 +66,10 @@ def test_bridge_resolves_each_domain_at_each_adaptation_stage(stage, domain):
         workflow="gan_bridge", total_iters=10,
         loss=LossConfig(p2_distill_weight=.3, p3_sup_weight=.8),
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth", source_sup_weight=.65),
-        bridge_schedule=BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (ratio,) * 4),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=((1, 0, 0, 0),) + (ratio,) * 4,
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
     )
     scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
     for step in range(stage * 2):
@@ -197,6 +200,7 @@ def test_bridge_stage1_smooths_rgb_teacher_then_seeds_ir_teacher_at_stage2():
         workflow="gan_bridge",
         total_iters=20,
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+        bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
     )
     assert config.ema.start_steps == 2
     scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
@@ -241,6 +245,7 @@ def test_bridge_explicit_ema_start_at_warmup_end_initializes_both_from_student()
         total_iters=20,
         ema=EMAConfig(start_steps=4),
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+        bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
     )
     scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
     for step in range(4):
@@ -259,7 +264,9 @@ def test_bridge_ir_real_dual_teacher_weights_thresholds_disable_and_single_teach
         workflow="gan_bridge",
         total_iters=10,
         gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
-        bridge_schedule=BridgeScheduleConfig(phase_ratios=ratios),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=ratios, phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
     )
     expected_by_stage = {
         2: ((0.5, 0.5), (0.015, 0.35)),
@@ -326,7 +333,10 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
             checkpoint="fixture.pth",
             inter_privileged_rgb_weights=(0.0, 0.5, 0.4, 0.3, 0.2),
         ),
-        bridge_schedule=BridgeScheduleConfig(phase_ratios=saga_ratios),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=saga_ratios,
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
     )
     sched_s2 = BridgeDomainScheduler(cfg_guard.bridge_schedule, cfg_guard.total_iters)
     for step in range(2):
@@ -351,7 +361,10 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
             workflow="gan_bridge",
             total_iters=10,
             gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
-            bridge_schedule=BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+            bridge_schedule=BridgeScheduleConfig(
+                phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+                phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+            ),
         )
         for stage, w_priv in expected_weights.items():
             sched = BridgeDomainScheduler(cfg.bridge_schedule, cfg.total_iters)
@@ -382,7 +395,10 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
             inter_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
             ir_gan_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
         ),
-        bridge_schedule=BridgeScheduleConfig(phase_ratios=saga_ratios),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=saga_ratios,
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
     )
     sched_off = BridgeDomainScheduler(disabled.bridge_schedule, disabled.total_iters)
     for step in range(6):
@@ -392,3 +408,22 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
     assert plan_off.privileged_rgb_distill_weight == 0.0
     assert plan_off.privileged_rgb_distillation is None
     assert plan_off.log_metadata(did_step=True, ema_initialized=True)["teacher_names"] == "ir"
+
+
+def test_default_16k_vgg16_schedule():
+    cfg = TrainingConfig(
+        workflow="gan_bridge",
+        gan_bridge=GANBridgeConfig(checkpoint="fixture.pth"),
+    )
+    assert cfg.total_iters == 16000
+    ends = cfg.bridge_schedule.phase_ends(cfg.total_iters)
+    assert ends == (4000, 7000, 10000, 13500, 16000)
+    assert [ends[0]] + [ends[i] - ends[i - 1] for i in range(1, 5)] == [4000, 3000, 3000, 3500, 2500]
+    assert cfg.optimizer.warmup_iters == 1000
+    assert cfg.optimizer.min_lr_ratio == 0.1
+    assert cfg.ema.start_steps == 2000
+    assert cfg.get_phase(3999) is Phase.PHASE1_RGB_WARMUP
+    assert cfg.get_phase(4000) is Phase.PHASE2_TRANSITION
+    assert cfg.get_phase(7000) is Phase.PHASE3_ADAPTATION
+    assert cfg.get_phase(13499) is Phase.PHASE3_ADAPTATION
+    assert cfg.get_phase(13500) is Phase.PHASE4_IR_FOCUS

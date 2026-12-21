@@ -5,11 +5,17 @@ from typing import Callable, Optional, Tuple
 
 import torch
 from torch import nn
-from torchvision.models import ResNet50_Weights
+from torchvision.models import ResNet50_Weights, VGG16_Weights, vgg16
 from torchvision.models.detection import (
+    FCOS,
     FCOS_ResNet50_FPN_Weights,
     fcos_resnet50_fpn,
 )
+from torchvision.models.detection.backbone_utils import (
+    BackboneWithFPN,
+    _validate_trainable_layers,
+)
+from torchvision.ops.feature_pyramid_network import LastLevelP6P7
 
 from config import EMAConfig, FCOSModelConfig, TrainingConfig
 from loss.detection_criterion import DetectionLossCriterion
@@ -19,6 +25,9 @@ from .fcos_adapter import (
     FCOSIoUHead,
     TorchvisionFCOSAdapter,
 )
+
+
+_VGG16_STAGE_STARTS = (0, 5, 10, 17, 24)
 
 
 def _resolve_fcos_weights(value):
@@ -37,21 +46,85 @@ def _resolve_fcos_weights(value):
     )
 
 
+def _resolve_vgg16_weights(value):
+    if value is None:
+        return None
+    if isinstance(value, VGG16_Weights):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().upper()
+        if normalized in {"DEFAULT", "IMAGENET1K_V1"}:
+            return VGG16_Weights.IMAGENET1K_V1
+        if normalized in {"NONE", ""}:
+            return None
+    raise ValueError(
+        "VGG16 weights must be None, 'DEFAULT', 'IMAGENET1K_V1', or VGG16_Weights"
+    )
+
+
+def fcos_vgg16_fpn(
+    *,
+    weights=None,
+    weights_backbone=None,
+    num_classes: int = 91,
+    trainable_backbone_layers: Optional[int] = None,
+    **kwargs,
+) -> FCOS:
+    """Build Torchvision FCOS with an ImageNet-pretrained VGG16-FPN (P3-P7) backbone."""
+    if weights is not None:
+        raise ValueError("fcos_vgg16_fpn has no COCO detector weights; use weights_backbone")
+    weights_backbone = VGG16_Weights.verify(weights_backbone)
+    is_trained = weights_backbone is not None
+    trainable_backbone_layers = _validate_trainable_layers(
+        is_trained, trainable_backbone_layers, 5, 3
+    )
+
+    features = vgg16(weights=weights_backbone).features
+    freeze_before = (
+        len(features)
+        if trainable_backbone_layers == 0
+        else _VGG16_STAGE_STARTS[5 - trainable_backbone_layers]
+    )
+    for layer in features[:freeze_before]:
+        for parameter in layer.parameters():
+            parameter.requires_grad_(False)
+
+    backbone = BackboneWithFPN(
+        features,
+        return_layers={"22": "0", "29": "1", "30": "2"},
+        in_channels_list=[512, 512, 512],
+        out_channels=256,
+        extra_blocks=LastLevelP6P7(256, 256),
+    )
+    return FCOS(backbone, num_classes=num_classes, **kwargs)
+
+
 def _make_base_detector(
     config: TrainingConfig,
-    detector_builder: Callable[..., nn.Module],
+    detector_builder: Optional[Callable[..., nn.Module]] = None,
 ) -> nn.Module:
     model_config: FCOSModelConfig = config.model
-    weights = _resolve_fcos_weights(model_config.weights)
-    if weights is not None:
-        weights_backbone = None
-        base_num_classes = len(weights.meta.get("categories", ())) or 91
-    else:
-        weights_backbone = (
-            ResNet50_Weights.DEFAULT if model_config.pretrained_backbone else None
+    if model_config.backbone == "vgg16":
+        builder = detector_builder or fcos_vgg16_fpn
+        weights = None
+        weights_backbone = _resolve_vgg16_weights(
+            model_config.weights
+            if model_config.weights is not None
+            else ("DEFAULT" if model_config.pretrained_backbone else None)
         )
         base_num_classes = 91
-    return detector_builder(
+    else:
+        builder = detector_builder or fcos_resnet50_fpn
+        weights = _resolve_fcos_weights(model_config.weights)
+        if weights is not None:
+            weights_backbone = None
+            base_num_classes = len(weights.meta.get("categories", ())) or 91
+        else:
+            weights_backbone = (
+                ResNet50_Weights.DEFAULT if model_config.pretrained_backbone else None
+            )
+            base_num_classes = 91
+    return builder(
         weights=weights,
         weights_backbone=weights_backbone,
         num_classes=base_num_classes,
@@ -75,9 +148,7 @@ def build_fcos_model(
     """Build one student wrapper from the effective FCOS configuration."""
 
     if base_detector is None:
-        base_detector = _make_base_detector(
-            config, detector_builder or fcos_resnet50_fpn
-        )
+        base_detector = _make_base_detector(config, detector_builder)
     base_detector.head = FCOSIoUHead(
         base_detector.head,
         num_classes=config.model.num_classes,
@@ -216,6 +287,7 @@ def ema_update(
 
 __all__ = [
     "ClassificationInitMode",
+    "fcos_vgg16_fpn",
     "build_fcos_model",
     "build_fcos_trio",
     "initialize_teachers",

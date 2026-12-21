@@ -145,6 +145,7 @@ def _build_model_from_checkpoint(
     # Keep existing checkpoints readable alongside the compact model-only format.
     saved_model = metadata.get("model", metadata.get("config", {}).get("model", {}))
     model_config = FCOSModelConfig(**{
+        "backbone": "resnet50",
         **saved_model,
         "weights": None,
         "pretrained_backbone": False,

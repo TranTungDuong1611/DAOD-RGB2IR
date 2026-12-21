@@ -6,6 +6,7 @@ from configs.types import (
 )
 from configs.model import (
     FCOSModelConfig,
+    SUPPORTED_BACKBONES,
 )
 from configs.data import (
     DataConfig,
@@ -49,6 +50,7 @@ __all__ = [
     'TeacherSchedule',
     'DistillConfig',
     'FCOSModelConfig',
+    'SUPPORTED_BACKBONES',
     'EMAConfig',
     'SoftSAGAConfig',
     'RandomMonoCLAHEBezierConfig',
