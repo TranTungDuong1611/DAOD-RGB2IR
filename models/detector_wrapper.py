@@ -105,10 +105,16 @@ class DetectorWrapper(nn.Module):
         student_output: AdapterOutput,
         teacher_output: AdapterOutput,
         settings: DistillationSettings,
+        *,
+        image_weights: Optional[Sequence[float]] = None,
     ) -> CriterionResult:
         pair = self.adapter.prepare_distillation(student_output, teacher_output)
+        if image_weights is None:
+            return self.criterion.distillation(
+                pair.detached_teacher(), settings,
+            )
         return self.criterion.distillation(
-            pair.detached_teacher(), settings,
+            pair.detached_teacher(), settings, image_weights=image_weights,
         )
 
     def color_consistency_from_outputs(

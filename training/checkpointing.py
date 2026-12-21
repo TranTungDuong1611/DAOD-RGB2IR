@@ -33,6 +33,11 @@ def save_checkpoint(trainer, filename: str) -> None:
         "ema_initialized": trainer.ema_initialized,
         "initialized_teachers": sorted(trainer.initialized_teachers),
         "ema_updates": dict(trainer.ema_updates),
+        "dynamic_kd_gate": (
+            None
+            if getattr(trainer, "dynamic_kd_gate", None) is None
+            else trainer.dynamic_kd_gate.state_dict()
+        ),
         "evaluation": None if evaluator is None else evaluator.state_dict(),
     }
     torch.save(payload, path)
@@ -88,6 +93,8 @@ def load_checkpoint(trainer, path: str) -> None:
             name: (fallback if name in trainer.initialized_teachers else 0)
             for name in ("rgb", "ir")
         }
+    if getattr(trainer, "dynamic_kd_gate", None) is not None and checkpoint.get("dynamic_kd_gate") is not None:
+        trainer.dynamic_kd_gate.load_state_dict(checkpoint["dynamic_kd_gate"])
     logger.info("Resumed from step %s", trainer.global_step)
 
 

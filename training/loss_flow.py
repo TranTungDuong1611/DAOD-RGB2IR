@@ -87,11 +87,16 @@ class LossFlow:
 
     def distill(
         self, student, student_output, teacher_output, settings,
-        *, teacher_name: str, phase_weight: float,
+        *, teacher_name: str, phase_weight: float, image_weights=None,
     ):
         # The caller has already selected and forwarded this teacher. Delegate
         # prediction matching and loss formulas to the existing wrapper/criterion.
-        result = student.distill_from_outputs(student_output, teacher_output, settings)
+        if image_weights is None:
+            result = student.distill_from_outputs(student_output, teacher_output, settings)
+        else:
+            result = student.distill_from_outputs(
+                student_output, teacher_output, settings, image_weights=image_weights,
+            )
         # Teacher-specific names keep contributions distinct when aggregating
         # multiple distillation results into the same iteration total.
         for name, value in result.losses.items():

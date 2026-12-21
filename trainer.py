@@ -13,6 +13,7 @@ from config import TrainingConfig
 from models import fcos_models
 from training import checkpointing
 from training.data_flow import RouteDataFlow
+from training.dynamic_kd import DynamicReliabilityGate
 from training.loss_flow import LossFlow
 from training.observability import log_iteration
 from training.step_policy import configured_teacher_names, resolve_step
@@ -55,6 +56,7 @@ class CurriculumDomainAdaptationTrainer:
         self.loss_history = defaultdict(list)
         self.initialized_teachers: set[str] = set()
         self.ema_updates: Dict[str, int] = {"rgb": 0, "ir": 0}
+        self.dynamic_kd_gate = DynamicReliabilityGate.from_config(config.distill)
 
     @property
     def ema_initialized(self) -> bool:
@@ -150,10 +152,11 @@ class CurriculumDomainAdaptationTrainer:
             and plan.distill_weight > 0.0
         )
         rgb_reference_output = None
+        teacher_outputs: Dict[str, Any] = {}
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
             raise ValueError("teacher_distill_weights must match distillation entries")
-        for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
+        for teacher_name, _ in plan.distillation:
             teacher = self._teacher_for_name(teacher_name)
             teacher_output = fcos_models.forward_teacher(
                 teacher,
@@ -161,30 +164,94 @@ class CurriculumDomainAdaptationTrainer:
                 sample_ids=sample_ids,
                 resize_short_edge=resize_short_edge,
             )
+            teacher_outputs[teacher_name] = teacher_output
             if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
                 rgb_reference_output = teacher_output
-            losses.distill(
-                self.student,
-                student_output,
-                teacher_output,
-                settings,
-                teacher_name=teacher_name,
-                phase_weight=plan.distill_weight * teacher_weight,
-            )
 
         # The reference is pure RGB from the same source geometry. When RGB
         # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse
         # it; otherwise run one frozen reference pass and share it between
-        # privileged RGB KD and cross-domain feature consistency.
-        if use_feature_consistency or use_privileged_kd:
-            if rgb_reference_output is None:
-                rgb_reference_output = fcos_models.forward_teacher(
-                    self._teacher_for_name("rgb"),
-                    data["rgb_reference_images"],
-                    sample_ids=sample_ids,
-                    resize_short_edge=resize_short_edge,
+        # artifact gating, privileged RGB KD and cross-domain feature consistency.
+        if (use_feature_consistency or use_privileged_kd) and rgb_reference_output is None:
+            rgb_reference_output = fcos_models.forward_teacher(
+                self._teacher_for_name("rgb"),
+                data["rgb_reference_images"],
+                sample_ids=sample_ids,
+                resize_short_edge=resize_short_edge,
+            )
+
+        supports_image_weights = bool(
+            getattr(getattr(self.student, "criterion", None), "supports_image_weights", False)
+        )
+        dynamic_teacher_weights: Dict[str, tuple[float, ...]] = {}
+        dynamic_priv_weights: Optional[tuple[float, ...]] = None
+        gate_logs: Dict[str, float] = {}
+        if supports_image_weights:
+            if (
+                plan.appearance_domain == "ir_real"
+                and plan.teacher_names == ("ir", "rgb")
+                and plan.distill_weight > 0.0
+                and self.dynamic_kd_gate.ir_real_active
+            ):
+                ir_settings = dict(plan.distillation)["ir"]
+                w_ir, w_rgb, gate_logs = self.dynamic_kd_gate.compute_ir_real_weights(
+                    teacher_outputs["ir"],
+                    teacher_outputs["rgb"],
+                    ir_settings,
+                    base_rgb_weight=float(teacher_weights[1]),
                 )
-            if use_privileged_kd:
+                dynamic_teacher_weights["ir"] = w_ir
+                dynamic_teacher_weights["rgb"] = w_rgb
+            elif (
+                use_privileged_kd
+                and plan.teacher_names == ("ir",)
+                and plan.appearance_domain in {"ir_gan", "saga"}
+                and rgb_reference_output is not None
+                and self.dynamic_kd_gate.artifact_active
+            ):
+                w_ir, w_priv, gate_logs = self.dynamic_kd_gate.compute_privileged_weights(
+                    plan.appearance_domain,
+                    teacher_outputs["ir"],
+                    rgb_reference_output,
+                    plan.privileged_rgb_distillation,
+                    base_priv_weight=float(plan.privileged_rgb_distill_weight),
+                )
+                dynamic_teacher_weights["ir"] = w_ir
+                dynamic_priv_weights = w_priv
+
+        for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
+            if teacher_name in dynamic_teacher_weights:
+                losses.distill(
+                    self.student,
+                    student_output,
+                    teacher_outputs[teacher_name],
+                    settings,
+                    teacher_name=teacher_name,
+                    phase_weight=plan.distill_weight,
+                    image_weights=dynamic_teacher_weights[teacher_name],
+                )
+            else:
+                losses.distill(
+                    self.student,
+                    student_output,
+                    teacher_outputs[teacher_name],
+                    settings,
+                    teacher_name=teacher_name,
+                    phase_weight=plan.distill_weight * teacher_weight,
+                )
+
+        if use_privileged_kd:
+            if dynamic_priv_weights is not None:
+                losses.distill(
+                    self.student,
+                    student_output,
+                    rgb_reference_output,
+                    plan.privileged_rgb_distillation,
+                    teacher_name="rgb_priv",
+                    phase_weight=plan.distill_weight,
+                    image_weights=dynamic_priv_weights,
+                )
+            else:
                 losses.distill(
                     self.student,
                     student_output,
@@ -193,19 +260,22 @@ class CurriculumDomainAdaptationTrainer:
                     teacher_name="rgb_priv",
                     phase_weight=plan.distill_weight * plan.privileged_rgb_distill_weight,
                 )
-            if use_feature_consistency:
-                losses.color_consistency(
-                    self.student,
-                    student_output,
-                    rgb_reference_output,
-                    weight=plan.feature_consistency_weight,
-                    levels=self.config.loss.color_consistency_levels,
-                    level_weights=self.config.loss.color_consistency_level_weights,
-                    assignment=self.config.loss.color_consistency_assignment,
-                    canonical_scale=self.config.loss.color_consistency_canonical_scale,
-                    grid_size=self.config.loss.color_consistency_grid_size,
-                    metric=self.config.loss.color_consistency_metric,
-                )
+        if use_feature_consistency:
+            losses.color_consistency(
+                self.student,
+                student_output,
+                rgb_reference_output,
+                weight=plan.feature_consistency_weight,
+                levels=self.config.loss.color_consistency_levels,
+                level_weights=self.config.loss.color_consistency_level_weights,
+                assignment=self.config.loss.color_consistency_assignment,
+                canonical_scale=self.config.loss.color_consistency_canonical_scale,
+                grid_size=self.config.loss.color_consistency_grid_size,
+                metric=self.config.loss.color_consistency_metric,
+            )
+        if gate_logs:
+            losses.logs.update(gate_logs)
+        teacher_outputs.clear()
         rgb_reference_output = None
 
         # Preserve the existing optimizer eligibility rule, including a scalar

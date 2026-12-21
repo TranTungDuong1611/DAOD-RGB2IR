@@ -1,7 +1,8 @@
 """Detector-neutral supervised and distillation losses."""
 
 import math
-from typing import Optional, Sequence
+from numbers import Real
+from typing import Optional, Sequence, Tuple
 
 import torch
 from torch import Tensor
@@ -244,6 +245,8 @@ def _assign_rois_to_levels(
 class DetectionLossCriterion(DetectorCriterion):
     """HM-Focal supervised loss and position-wise distillation."""
 
+    supports_image_weights: bool = True
+
     def __init__(
         self,
         alpha: float = FCOSModelConfig.vfl_alpha,
@@ -456,13 +459,19 @@ class DetectionLossCriterion(DetectorCriterion):
         t_quality = _cat_or_none([p.quality_logits for p in teacher])
         return s_cls, t_cls, s_boxes, t_boxes, s_quality, t_quality
 
-    def _uhl_loss(self, pair: DistillationPair, selected: Tensor) -> Tensor:
+    def _uhl_loss(
+        self,
+        pair: DistillationPair,
+        selected: Tensor,
+        image_weights: Optional[Tuple[float, ...]] = None,
+    ) -> Tensor:
         """Build overlap targets per image and supervise student logits."""
 
         logits = []
         targets = []
+        row_weights = []
         offset = 0
-        for student, teacher in zip(pair.student, pair.teacher):
+        for img_idx, (student, teacher) in enumerate(zip(pair.student, pair.teacher)):
             row_count = student.class_logits.shape[0]
             image_selected = selected[offset : offset + row_count]
             offset += row_count
@@ -487,16 +496,26 @@ class DetectionLossCriterion(DetectorCriterion):
             ]
             logits.append(selected_logits[overlapping])
             targets.append(image_targets[overlapping])
+            if image_weights is not None:
+                row_weights.append(
+                    selected_logits.new_full(
+                        (int(overlapping.sum().item()),), float(image_weights[img_idx])
+                    )
+                )
 
         if not logits:
             return _zero_with_grad(*(p.class_logits for p in pair.student))
-        return _hm_focal_elementwise(
+        uhl_elementwise = _hm_focal_elementwise(
             torch.cat(logits, dim=0),
             torch.cat(targets, dim=0),
             alpha=self.alpha,
             gamma=self.gamma,
             weight_type=self.weight_type,
-        ).mean()
+        )
+        if image_weights is not None:
+            weights_tensor = torch.cat(row_weights, dim=0)[:, None]
+            return (uhl_elementwise * weights_tensor).mean()
+        return uhl_elementwise.mean()
 
     @staticmethod
     def _metrics(
@@ -519,7 +538,25 @@ class DetectionLossCriterion(DetectorCriterion):
         self,
         pair: DistillationPair,
         settings: DistillationSettings,
+        image_weights: Optional[Sequence[float]] = None,
     ):
+        resolved_image_weights: Optional[Tuple[float, ...]] = None
+        if image_weights is not None:
+            weights_seq = tuple(image_weights)
+            if len(weights_seq) != len(pair.teacher):
+                raise ValueError(
+                    f"image_weights length ({len(weights_seq)}) must match batch size ({len(pair.teacher)})"
+                )
+            for weight in weights_seq:
+                if (
+                    isinstance(weight, bool)
+                    or not isinstance(weight, Real)
+                    or not math.isfinite(float(weight))
+                    or float(weight) < 0.0
+                ):
+                    raise ValueError("image_weights must contain finite non-negative numbers")
+            resolved_image_weights = tuple(float(w) for w in weights_seq)
+
         (
             student_cls,
             teacher_cls,
@@ -558,6 +595,22 @@ class DetectionLossCriterion(DetectorCriterion):
             ).detach()
 
         if selected.any():
+            eff_reliability = reliability[selected]
+            if resolved_image_weights is not None:
+                row_weights = torch.cat(
+                    [
+                        torch.full(
+                            (p.class_logits.shape[0],),
+                            w,
+                            device=device,
+                            dtype=student_cls.dtype,
+                        )
+                        for p, w in zip(pair.teacher, resolved_image_weights)
+                    ],
+                    dim=0,
+                )
+                eff_reliability = eff_reliability * row_weights[selected]
+
             student_prob = student_cls.sigmoid()
             cls_elementwise = F.binary_cross_entropy(
                 student_prob[selected],
@@ -568,14 +621,14 @@ class DetectionLossCriterion(DetectorCriterion):
             ).abs().pow(self.kd_gamma)
             cls_per_row = cls_elementwise.sum(dim=1)
             loss_kd_cls = (
-                cls_per_row * reliability[selected]
+                cls_per_row * eff_reliability
             ).sum() / denominator
 
             box_per_row = _giou_loss_xyxy(
                 student_boxes[selected], teacher_boxes[selected].detach()
             )
             loss_kd_box = (
-                box_per_row * reliability[selected]
+                box_per_row * eff_reliability
             ).sum() / denominator
             quality_per_row = F.binary_cross_entropy_with_logits(
                 student_quality[selected],
@@ -583,14 +636,14 @@ class DetectionLossCriterion(DetectorCriterion):
                 reduction="none",
             )
             loss_kd_quality = (
-                quality_per_row * reliability[selected]
+                quality_per_row * eff_reliability
             ).sum() / denominator
         else:
             loss_kd_cls = _zero_with_grad(student_cls)
             loss_kd_box = _zero_with_grad(student_boxes)
             loss_kd_quality = _zero_with_grad(student_quality)
 
-        loss_kd_uhl = self._uhl_loss(pair, selected)
+        loss_kd_uhl = self._uhl_loss(pair, selected, image_weights=resolved_image_weights)
 
         return CriterionResult(
             losses={

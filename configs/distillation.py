@@ -60,6 +60,14 @@ class DistillConfig:
     # (only from rows clearing min_hm * scale[c]) to protect rare/small classes.
     class_balance_min_share: float = 0.15
     class_min_hm_scales: Tuple[float, ...] = (0.9, 1.0, 0.75)
+    # Dynamic Reliability-Guided Dual-Teacher Distillation (DRG-KD).
+    dynamic_kd_enabled: bool = True
+    dynamic_kd_ir_real_max_delta: float = 0.15
+    dynamic_kd_artifact_max_delta: float = 0.10
+    dynamic_kd_temperature: float = 0.10
+    dynamic_kd_ema_momentum: float = 0.98
+    dynamic_kd_min_weight: float = 0.05
+    dynamic_kd_max_weight: float = 0.95
 
     def __post_init__(self):
         if self.hm_alpha < 0 or self.hm_beta < 0 or self.un_regular_alpha <= 0:
@@ -79,6 +87,36 @@ class DistillConfig:
                 f"class_balance_min_share must be finite and in [0, 1/{len(self.class_min_hm_scales)}]"
             )
         self.class_balance_min_share = float(self.class_balance_min_share)
+        if not isinstance(self.dynamic_kd_enabled, bool):
+            raise ValueError("dynamic_kd_enabled must be a boolean")
+        for name in ("dynamic_kd_ir_real_max_delta", "dynamic_kd_artifact_max_delta"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value) or not 0.0 <= value <= 0.5:
+                raise ValueError(f"{name} must be finite and in [0, 0.5]")
+            setattr(self, name, float(value))
+        if (
+            isinstance(self.dynamic_kd_temperature, bool)
+            or not math.isfinite(self.dynamic_kd_temperature)
+            or self.dynamic_kd_temperature <= 0.0
+        ):
+            raise ValueError("dynamic_kd_temperature must be finite and positive")
+        self.dynamic_kd_temperature = float(self.dynamic_kd_temperature)
+        if (
+            isinstance(self.dynamic_kd_ema_momentum, bool)
+            or not math.isfinite(self.dynamic_kd_ema_momentum)
+            or not 0.0 <= self.dynamic_kd_ema_momentum < 1.0
+        ):
+            raise ValueError("dynamic_kd_ema_momentum must be finite and in [0, 1)")
+        self.dynamic_kd_ema_momentum = float(self.dynamic_kd_ema_momentum)
+        for name in ("dynamic_kd_min_weight", "dynamic_kd_max_weight"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+            setattr(self, name, float(value))
+        if not 0.0 < self.dynamic_kd_min_weight < self.dynamic_kd_max_weight < 1.0:
+            raise ValueError(
+                "dynamic_kd_min_weight and dynamic_kd_max_weight must satisfy 0 < min < max < 1"
+            )
 
 
 @dataclass

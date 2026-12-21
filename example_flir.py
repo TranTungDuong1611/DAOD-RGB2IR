@@ -82,6 +82,13 @@ def build_training_config(args) -> TrainingConfig:
             un_regular_alpha=args.un_regular_alpha,
             class_balance_min_share=args.kd_class_balance_share,
             class_min_hm_scales=tuple(args.kd_class_min_hm_scales),
+            dynamic_kd_enabled=args.dynamic_kd_enabled,
+            dynamic_kd_ir_real_max_delta=args.dynamic_kd_ir_real_max_delta,
+            dynamic_kd_artifact_max_delta=args.dynamic_kd_artifact_max_delta,
+            dynamic_kd_temperature=args.dynamic_kd_temperature,
+            dynamic_kd_ema_momentum=args.dynamic_kd_ema_momentum,
+            dynamic_kd_min_weight=args.dynamic_kd_min_weight,
+            dynamic_kd_max_weight=args.dynamic_kd_max_weight,
         ),
         curriculum=curriculum,
         bridge_schedule=BridgeScheduleConfig(
@@ -402,6 +409,49 @@ def parse_args(argv=None):
         "--kd-class-min-hm-scales", type=float, nargs="+",
         default=defaults.distill.class_min_hm_scales,
         help="Per-class multipliers on min_hm for (person, car, bicycle) KD selection",
+    )
+    parser.add_argument(
+        "--dynamic-kd",
+        dest="dynamic_kd_enabled",
+        action="store_true",
+        help="Enable Dynamic Reliability-Guided Dual-Teacher Distillation (DRG-KD)",
+    )
+    parser.add_argument(
+        "--no-dynamic-kd",
+        dest="dynamic_kd_enabled",
+        action="store_false",
+        help="Disable DRG-KD and revert to exact static stage weights",
+    )
+    parser.set_defaults(dynamic_kd_enabled=defaults.distill.dynamic_kd_enabled)
+    parser.add_argument(
+        "--dynamic-kd-ir-real-max-delta", type=float,
+        default=defaults.distill.dynamic_kd_ir_real_max_delta,
+        help="Max per-image residual shift on ir_real around base RGB teacher weight (0 disables Branch A)",
+    )
+    parser.add_argument(
+        "--dynamic-kd-artifact-max-delta", type=float,
+        default=defaults.distill.dynamic_kd_artifact_max_delta,
+        help="Max per-image residual shift on ir_gan/MID around base privileged RGB weight (0 disables Branch B)",
+    )
+    parser.add_argument(
+        "--dynamic-kd-temperature", type=float,
+        default=defaults.distill.dynamic_kd_temperature,
+        help="Temperature dividing relative deltas before tanh in DRG-KD",
+    )
+    parser.add_argument(
+        "--dynamic-kd-ema-momentum", type=float,
+        default=defaults.distill.dynamic_kd_ema_momentum,
+        help="EMA momentum for DRG-KD reliability and translation-fidelity baselines",
+    )
+    parser.add_argument(
+        "--dynamic-kd-min-weight", type=float,
+        default=defaults.distill.dynamic_kd_min_weight,
+        help="Lower convex clamp for dynamic RGB teacher weight",
+    )
+    parser.add_argument(
+        "--dynamic-kd-max-weight", type=float,
+        default=defaults.distill.dynamic_kd_max_weight,
+        help="Upper convex clamp for dynamic RGB teacher weight",
     )
     parser.add_argument(
         "--rgb-rfs-threshold", type=float,
