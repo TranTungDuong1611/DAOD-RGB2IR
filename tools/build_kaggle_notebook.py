@@ -152,8 +152,9 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_10k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_dynamic_kd_11k",
         "total_iters": defaults.total_iters,
+        "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
         "eval_batch_size": defaults.loader.eval.batch_size,
         "workers": 0,
@@ -183,6 +184,13 @@ def build_default_settings(project_root=None):
         "sup_box_loss_type": defaults.loss.sup_box_loss_type,
         "kd_class_balance_share": defaults.distill.class_balance_min_share,
         "kd_class_min_hm_scales": defaults.distill.class_min_hm_scales,
+        "dynamic_kd_enabled": defaults.distill.dynamic_kd_enabled,
+        "dynamic_kd_ir_real_max_delta": defaults.distill.dynamic_kd_ir_real_max_delta,
+        "dynamic_kd_artifact_max_delta": defaults.distill.dynamic_kd_artifact_max_delta,
+        "dynamic_kd_temperature": defaults.distill.dynamic_kd_temperature,
+        "dynamic_kd_ema_momentum": defaults.distill.dynamic_kd_ema_momentum,
+        "dynamic_kd_min_weight": defaults.distill.dynamic_kd_min_weight,
+        "dynamic_kd_max_weight": defaults.distill.dynamic_kd_max_weight,
         "rgb_rfs_threshold": defaults.data.rgb_rfs_threshold,
         "blur_prob": defaults.aug.blur_prob,
         "brightness_prob": defaults.aug.brightness_prob,
@@ -293,19 +301,23 @@ def build_notebook(project_root, output_path=None):
     manifest = {name: {k: v for k, v in item.items() if k != "source"} for name, item in sources.items()}
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Pure RandomMono/CLAHE/Bézier + P3-P5 Feature Consistency (10k)
+        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + DRG-KD (11k)
 
         Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
         and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU**,
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/privileged-rgb-kd`.
+        Branch: `feat/dynamic-reliability-kd` (base: `feat/privileged-rgb-kd`).
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
-        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
-          Stage 1 `10:0:0:0` → Stage 2 `5:3:2:0` → Stage 3 `3:3:3:1` → Stage 4 `2:2:4:2` → Stage 5 `2:1:3:4`.
+        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 11,000 iters, stage ends `1500 / 3500 / 6000 / 9000 / 11000`):**
+          Stage 1 `10:0:0:0` (1.5k) → Stage 2 `5:3:2:0` (2k) → Stage 3 `3:3:3:1` (2.5k) → Stage 4 `2:2:4:2` (3k) → Stage 5 `2:1:3:4` (2k).
+        - **Dynamic Reliability-Guided Dual-Teacher Distillation (`DRG-KD`, 0 extra forward passes, 0 extra trainable params, 0 inference overhead):**
+          - *Branch A (`ir_real`, Stages 3–5):* scores each teacher per image via mean `sqrt(HM * (1 - H_norm(p)))` over its selected anchors, removes calibration bias with per-teacher EMA baselines, and shifts `w_rgb` within `±0.15` (`tau=0.10`, `[0.05, 0.95]`) around the stage prior `(0.5, 0.4, 0.3)`.
+          - *Branch B (`ir_gan` Stages 2–5, `intermediate` Stages 3–5):* measures pre-NMS class + box IoU agreement at `T_rgb(pure RGB)`'s selected anchors against `T_ir(translated)` and shifts `w_rgb_priv` within `±0.10` around the per-domain EMA fidelity baseline (`w_ir = 1 - w_rgb_priv`).
+          - *Safe integration:* multiplies per-image weights into the KD loss numerator only, preserving anchor selection, `selected_hm.sum()` denominator, un-averaged boxes, and rare-class `bicycle` protection.
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
-        - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
+        - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage prior weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
         - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
@@ -314,7 +326,7 @@ def build_notebook(project_root, output_path=None):
         - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
-        - **Training from scratch (`resume=None`), 10,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
+        - **Training from scratch (`resume=None`), 11,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),
         _cell('''
@@ -338,13 +350,14 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` with Kaggle FLIR and F-LSeSim weights
+        Defaults match `feat/dynamic-reliability-kd` with Kaggle FLIR and F-LSeSim weights
         (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
         Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
         modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
-        raise `batch_size` to `8` on 24GB+ GPUs. Adjust
-        `bridge_inter_privileged_rgb_weights` or `bridge_ir_gan_privileged_rgb_weights`
-        (e.g. set either to `(0.0, 0.0, 0.0, 0.0, 0.0)` to ablate). `eval_model_key="all"`
+        raise `batch_size` to `8` on 24GB+ GPUs. Set `dynamic_kd_enabled=False` to
+        revert to exact static `feat/privileged-rgb-kd` weights, or set
+        `dynamic_kd_artifact_max_delta=0.0` / `dynamic_kd_ir_real_max_delta=0.0` to
+        ablate Branch A and Branch B independently. `eval_model_key="all"`
         evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training.
         Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
@@ -440,7 +453,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/privileged-rgb-kd",
+            "flir_base_ref": "feat/dynamic-reliability-kd",
         },
         "cells": cells,
     }

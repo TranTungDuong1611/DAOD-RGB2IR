@@ -71,6 +71,12 @@ def make_training_args(settings):
         "sup_box_loss_type": "--sup-box-loss-type",
         "kd_class_balance_share": "--kd-class-balance-share",
         "kd_class_min_hm_scales": "--kd-class-min-hm-scales",
+        "dynamic_kd_ir_real_max_delta": "--dynamic-kd-ir-real-max-delta",
+        "dynamic_kd_artifact_max_delta": "--dynamic-kd-artifact-max-delta",
+        "dynamic_kd_temperature": "--dynamic-kd-temperature",
+        "dynamic_kd_ema_momentum": "--dynamic-kd-ema-momentum",
+        "dynamic_kd_min_weight": "--dynamic-kd-min-weight",
+        "dynamic_kd_max_weight": "--dynamic-kd-max-weight",
         "rgb_rfs_threshold": "--rgb-rfs-threshold",
         "phase1_end": "--phase1-end",
         "phase2_end": "--phase2-end",
@@ -89,6 +95,8 @@ def make_training_args(settings):
                 argv.extend(str(item) for item in value)
             else:
                 argv.append(str(value))
+    if "dynamic_kd_enabled" in settings and settings["dynamic_kd_enabled"] is not None:
+        argv.append("--dynamic-kd" if settings["dynamic_kd_enabled"] else "--no-dynamic-kd")
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -264,6 +272,7 @@ def preflight(args, manifest=None):
     })
     print(
         f"Training: workflow={config.workflow} total_iters={config.total_iters} "
+        f"bridge_stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
         f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
@@ -274,6 +283,12 @@ def preflight(args, manifest=None):
         f"s0={config.loss.color_consistency_canonical_scale:g}, "
         f"grid={config.loss.color_consistency_grid_size}, "
         f"metric={config.loss.color_consistency_metric}) "
+        f"dynamic_kd=(enabled={config.distill.dynamic_kd_enabled}, "
+        f"ir_delta={config.distill.dynamic_kd_ir_real_max_delta:g}, "
+        f"art_delta={config.distill.dynamic_kd_artifact_max_delta:g}, "
+        f"temp={config.distill.dynamic_kd_temperature:g}, "
+        f"ema={config.distill.dynamic_kd_ema_momentum:g}, "
+        f"bounds=({config.distill.dynamic_kd_min_weight:g},{config.distill.dynamic_kd_max_weight:g})) "
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "

@@ -67,6 +67,7 @@ class KaggleNotebookTests(unittest.TestCase):
             "configs.gan_bridge",
             "configs.distillation",
             "configs.loss",
+            "training.dynamic_kd",
             "training.gan_bridge",
             "training.step_policy",
             "training.loss_flow",
@@ -123,6 +124,7 @@ class KaggleNotebookTests(unittest.TestCase):
         )
         self.assertEqual(SETTINGS["color_consistency_grid_size"], defaults.loss.color_consistency_grid_size)
         self.assertEqual(SETTINGS["color_consistency_metric"], defaults.loss.color_consistency_metric)
+        self.assertEqual(SETTINGS["bridge_phase_fractions"], defaults.bridge_schedule.phase_fractions)
         self.assertEqual(
             SETTINGS["bridge_ir_real_rgb_weights"],
             defaults.gan_bridge.ir_real_rgb_teacher_weights,
@@ -140,6 +142,19 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["sup_box_loss_type"], defaults.loss.sup_box_loss_type)
         self.assertEqual(SETTINGS["kd_class_balance_share"], defaults.distill.class_balance_min_share)
         self.assertEqual(SETTINGS["kd_class_min_hm_scales"], defaults.distill.class_min_hm_scales)
+        self.assertEqual(SETTINGS["dynamic_kd_enabled"], defaults.distill.dynamic_kd_enabled)
+        self.assertEqual(
+            SETTINGS["dynamic_kd_ir_real_max_delta"],
+            defaults.distill.dynamic_kd_ir_real_max_delta,
+        )
+        self.assertEqual(
+            SETTINGS["dynamic_kd_artifact_max_delta"],
+            defaults.distill.dynamic_kd_artifact_max_delta,
+        )
+        self.assertEqual(SETTINGS["dynamic_kd_temperature"], defaults.distill.dynamic_kd_temperature)
+        self.assertEqual(SETTINGS["dynamic_kd_ema_momentum"], defaults.distill.dynamic_kd_ema_momentum)
+        self.assertEqual(SETTINGS["dynamic_kd_min_weight"], defaults.distill.dynamic_kd_min_weight)
+        self.assertEqual(SETTINGS["dynamic_kd_max_weight"], defaults.distill.dynamic_kd_max_weight)
         self.assertEqual(SETTINGS["rgb_rfs_threshold"], defaults.data.rgb_rfs_threshold)
         self.assertEqual(SETTINGS["blur_prob"], defaults.aug.blur_prob)
         self.assertEqual(SETTINGS["brightness_prob"], defaults.aug.brightness_prob)
@@ -228,6 +243,13 @@ assert cfg.model.center_sampling_radius == 1.5
 assert cfg.loss.sup_box_loss_type == "giou"
 assert cfg.distill.class_balance_min_share == 0.15
 assert cfg.distill.class_min_hm_scales == (0.9, 1.0, 0.75)
+assert cfg.distill.dynamic_kd_enabled is True
+assert cfg.distill.dynamic_kd_ir_real_max_delta == 0.15
+assert cfg.distill.dynamic_kd_artifact_max_delta == 0.10
+assert cfg.distill.dynamic_kd_temperature == 0.10
+assert cfg.distill.dynamic_kd_ema_momentum == 0.98
+assert cfg.distill.dynamic_kd_min_weight == 0.05
+assert cfg.distill.dynamic_kd_max_weight == 0.95
 assert cfg.data.rgb_rfs_threshold == 0.25
 assert cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
 assert cfg.aug.blur_prob == 0.25
@@ -239,7 +261,8 @@ assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
 assert cfg.optimizer.min_lr_ratio == 0.25
-assert cfg.total_iters == 10000
+assert cfg.total_iters == 11000
+assert cfg.bridge_schedule.phase_ends(cfg.total_iters) == (1500, 3500, 6000, 9000, 11000)
 assert cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
 assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
@@ -364,6 +387,13 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "sup_box_loss_type": "iou",
             "kd_class_balance_share": 0.1,
             "kd_class_min_hm_scales": (0.95, 1.0, 0.8),
+            "dynamic_kd_enabled": False,
+            "dynamic_kd_ir_real_max_delta": 0.2,
+            "dynamic_kd_artifact_max_delta": 0.05,
+            "dynamic_kd_temperature": 0.15,
+            "dynamic_kd_ema_momentum": 0.95,
+            "dynamic_kd_min_weight": 0.1,
+            "dynamic_kd_max_weight": 0.9,
             "rgb_rfs_threshold": 0.15,
             "blur_prob": 0.15,
             "brightness_prob": 0.4,
@@ -404,6 +434,13 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.sup_box_loss_type, "iou")
         self.assertEqual(cfg.distill.class_balance_min_share, 0.1)
         self.assertEqual(cfg.distill.class_min_hm_scales, (0.95, 1.0, 0.8))
+        self.assertFalse(cfg.distill.dynamic_kd_enabled)
+        self.assertEqual(cfg.distill.dynamic_kd_ir_real_max_delta, 0.2)
+        self.assertEqual(cfg.distill.dynamic_kd_artifact_max_delta, 0.05)
+        self.assertEqual(cfg.distill.dynamic_kd_temperature, 0.15)
+        self.assertEqual(cfg.distill.dynamic_kd_ema_momentum, 0.95)
+        self.assertEqual(cfg.distill.dynamic_kd_min_weight, 0.1)
+        self.assertEqual(cfg.distill.dynamic_kd_max_weight, 0.9)
         self.assertEqual(cfg.data.rgb_rfs_threshold, 0.15)
         self.assertEqual(cfg.aug.blur_prob, 0.15)
         self.assertEqual(cfg.aug.brightness_prob, 0.4)
