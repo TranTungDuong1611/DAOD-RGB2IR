@@ -256,17 +256,23 @@ def aggregate_pseudo_label_metrics(batches):
     }
 
 
-def select_fixed_ir_subset(image_paths, reader, *, sample_size, seed):
+def select_fixed_ir_subset(image_paths, reader, *, sample_size, seed, sample_ids=None):
     """Choose reproducible labeled images, retaining class coverage when possible."""
     if sample_size <= 0:
         raise ValueError("fixed IR sample size must be positive")
+    if sample_ids is None:
+        resolved_ids = [path.stem for path in image_paths]
+    else:
+        resolved_ids = list(sample_ids)
+        if len(resolved_ids) != len(image_paths):
+            raise ValueError("sample_ids and image_paths must have equal length")
     labels_by_index = {}
     # Read headers/annotations only during assembly. Never iterate a training
     # loader or consume its augmentation/sampling RNG to choose audit images.
-    for index, path in enumerate(image_paths):
+    for index, (path, sample_id) in enumerate(zip(image_paths, resolved_ids)):
         with Image.open(path) as image:
             width, height = image.size
-        record, = reader.read((path.stem,), ((height, width),), hflipped=False)
+        record, = reader.read((sample_id,), ((height, width),), hflipped=False)
         if record.status == "available":
             labels_by_index[index] = set(record.target["labels"].tolist())
     if not labels_by_index:

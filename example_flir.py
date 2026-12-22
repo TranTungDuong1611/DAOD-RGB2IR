@@ -24,7 +24,6 @@ from config import (
     TrainLoaderConfig,
     TrainingConfig,
 )
-from data import FLIR_CLASSES, NUM_CLASSES
 from models.fcos_adapter import ClassificationInitMode
 from training.bootstrap import build_training
 from training.observability import configure_training_logging
@@ -56,11 +55,31 @@ def build_training_config(args) -> TrainingConfig:
         phase4_rgb_sampling_ratio=args.phase4_rgb_ratio,
     )
 
+    # Resolve dataset and per-dataset class metadata before model/distill configs.
+    data_config = DataConfig(
+        root=args.data_root,
+        dataset=args.dataset,
+        annotation_root=args.annotation_root,
+        split_dir=args.split_dir,
+        rgb_rfs_threshold=args.rgb_rfs_threshold,
+        kaist_eval_nonempty_only=not args.kaist_include_empty_val,
+        kaist_include_cyclist=not args.kaist_no_cyclist,
+        kaist_ignore_heavy_occlusion=not args.kaist_keep_heavy_occlusion,
+    )
+    class_names = data_config.class_names
+    num_classes = len(class_names)
+    if args.kd_class_min_hm_scales is not None:
+        kd_class_min_hm_scales = tuple(args.kd_class_min_hm_scales)
+    elif num_classes == len(DistillConfig.class_min_hm_scales):
+        kd_class_min_hm_scales = DistillConfig.class_min_hm_scales
+    else:
+        kd_class_min_hm_scales = (1.0,) * num_classes
+
     return TrainingConfig(
         # Preserve baseline detector construction, transform, and inference settings.
         model=FCOSModelConfig(
-            num_classes=NUM_CLASSES,
-            class_names=tuple(FLIR_CLASSES),
+            num_classes=num_classes,
+            class_names=class_names,
             weights=args.weights,
             classification_init_mode=ClassificationInitMode(
                 args.classification_init
@@ -81,7 +100,7 @@ def build_training_config(args) -> TrainingConfig:
             hm_beta=args.hm_beta,
             un_regular_alpha=args.un_regular_alpha,
             class_balance_min_share=args.kd_class_balance_share,
-            class_min_hm_scales=tuple(args.kd_class_min_hm_scales),
+            class_min_hm_scales=kd_class_min_hm_scales,
         ),
         curriculum=curriculum,
         bridge_schedule=BridgeScheduleConfig(
@@ -134,10 +153,7 @@ def build_training_config(args) -> TrainingConfig:
             mic_mask_ratio=args.mic_mask_ratio,
         ),
         # Dataset location and loader settings used by bootstrap's factories.
-        data=DataConfig(
-            root=args.data_root,
-            rgb_rfs_threshold=args.rgb_rfs_threshold,
-        ),
+        data=data_config,
         loader=DataLoaderConfig(
             train=TrainLoaderConfig(
                 batch_size=args.batch_size,
@@ -175,7 +191,8 @@ def main(args) -> None:
     logger.info("Training log -> %s", log_path)
     device = torch.device(config.device)
     logger.info(
-        "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d",
+        "%s D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d",
+        config.data.dataset.upper(),
         config.workflow,
         config.teacher_mode,
         config.model.classification_init_mode.value,
@@ -239,9 +256,43 @@ def parse_args(argv=None):
     # Declare launch options here; build_training_config translates them into
     # one effective configuration before any training dependency is assembled.
     parser = argparse.ArgumentParser(
-        description="Curriculum D3T training for aligned FLIR RGB/IR data"
+        description="Curriculum D3T training for aligned FLIR or KAIST RGB/IR data"
     )
     parser.add_argument("--data_root", required=True)
+    parser.add_argument(
+        "--dataset",
+        choices=("flir", "kaist"),
+        default=defaults.data.dataset,
+        help="Dataset backend: 'flir' (3 classes) or 'kaist' (1 class: person, D3T protocol)",
+    )
+    parser.add_argument(
+        "--annotation-root", "--annotation_root", dest="annotation_root",
+        default=defaults.data.annotation_root,
+        help="Optional KAIST annotation root (e.g., AR-CNN KAIST-Paired .txt or Kaggle XML)",
+    )
+    parser.add_argument(
+        "--split-dir", "--split_dir", dest="split_dir",
+        default=defaults.data.split_dir,
+        help="Optional KAIST split directory (defaults to splits/ inside --annotation-root or --data_root)",
+    )
+    parser.add_argument(
+        "--kaist-include-empty-val",
+        action="store_true",
+        default=not defaults.data.kaist_eval_nonempty_only,
+        help="Evaluate on all 2,252 KAIST test frames instead of D3T's non-empty subset (~1,216)",
+    )
+    parser.add_argument(
+        "--kaist-no-cyclist",
+        action="store_true",
+        default=not defaults.data.kaist_include_cyclist,
+        help="Do not map KAIST 'cyclist' annotations to 'person'",
+    )
+    parser.add_argument(
+        "--kaist-keep-heavy-occlusion",
+        action="store_true",
+        default=not defaults.data.kaist_ignore_heavy_occlusion,
+        help="Keep KAIST person boxes with occlusion == 2",
+    )
     parser.add_argument(
         "--intermediate-domain",
         choices=("randommono_clahe_bezier", "saga"),
@@ -400,8 +451,8 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--kd-class-min-hm-scales", type=float, nargs="+",
-        default=defaults.distill.class_min_hm_scales,
-        help="Per-class multipliers on min_hm for (person, car, bicycle) KD selection",
+        default=None,
+        help="Per-class multipliers on min_hm for KD selection (defaults to (0.9, 1.0, 0.75) on FLIR, (1.0,) on KAIST)",
     )
     parser.add_argument(
         "--rgb-rfs-threshold", type=float,

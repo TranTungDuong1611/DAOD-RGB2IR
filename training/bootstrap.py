@@ -6,11 +6,12 @@ import torch
 from torch.utils.data import Subset
 
 from config import TrainingConfig
-from data import FLIR_CLASSES, NUM_CLASSES, build_dataloaders
+from data import build_dataloaders
 from data.augmentations import StudentAugmentor
 from data.datasets import FLIRIRDataset
 from data.dataloaders import build_loader, ir_collate
 from data.ir_annotations import IRAnnotationReader
+from data.kaist import KAISTIRAnnotationReader, KAISTIRDataset
 from evaluator import DetectionEvaluator, TrainingEvaluator, PseudoLabelEvaluator, select_fixed_ir_subset
 from models.fcos_models import build_fcos_trio
 from optimization import build_lr_scheduler, build_optimizer
@@ -36,10 +37,30 @@ def build_pseudo_label_evaluator(config, *, logger):
     audit = config.pseudo_label_eval
     if not audit.enabled or config.workflow == "rgb_baseline":
         return None
-    dataset = FLIRIRDataset(config.data.root, split="validation")
-    reader = IRAnnotationReader(config.data.root)
+    if config.data.dataset == "kaist":
+        dataset = KAISTIRDataset(
+            config.data.root,
+            split="validation",
+            annotation_root=config.data.annotation_root,
+            split_dir=config.data.split_dir,
+        )
+        reader = KAISTIRAnnotationReader(
+            config.data.root,
+            annotation_root=config.data.annotation_root,
+            include_cyclist=config.data.kaist_include_cyclist,
+            ignore_heavy_occlusion=config.data.kaist_ignore_heavy_occlusion,
+        )
+        sample_ids = list(dataset.sample_ids)
+    else:
+        dataset = FLIRIRDataset(config.data.root, split="validation")
+        reader = IRAnnotationReader(config.data.root)
+        sample_ids = [path.stem for path in dataset.ir_paths]
     indices = select_fixed_ir_subset(
-        dataset.ir_paths, reader, sample_size=audit.sample_size, seed=audit.subset_seed,
+        dataset.ir_paths,
+        reader,
+        sample_size=audit.sample_size,
+        seed=audit.subset_seed,
+        sample_ids=sample_ids,
     )
     # Each loader owns a generator so iterator/worker seeding never consumes
     # the global RNG used by training. Retain the final incomplete batch.
@@ -54,7 +75,7 @@ def build_pseudo_label_evaluator(config, *, logger):
     return PseudoLabelEvaluator(
         fixed_loader=loader(Subset(dataset, indices)), full_loader=loader(dataset),
         reader=reader, device=torch.device(config.device),
-        fixed_sample_ids=tuple(dataset.ir_paths[i].stem for i in indices),
+        fixed_sample_ids=tuple(sample_ids[i] for i in indices),
     )
 
 
@@ -98,8 +119,8 @@ def build_training(
     # Evaluation assembly: pair the existing AP50 metric implementation with
     # domain loaders, evaluation cadence, and history tracking.
     evaluator = DetectionEvaluator(
-        num_classes=NUM_CLASSES,
-        class_names=list(FLIR_CLASSES),
+        num_classes=config.model.num_classes,
+        class_names=list(config.model.class_names),
         iou_thresholds=config.eval_iou_thresholds, interp=config.eval_interp,
     )
     training_evaluator = TrainingEvaluator(

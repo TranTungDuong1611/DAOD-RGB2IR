@@ -15,6 +15,8 @@ from config import EvalLoaderConfig, FCOSModelConfig, TrainingConfig
 from data import (
     FLIRIRValDataset,
     FLIRRGBDataset,
+    KAISTIRValDataset,
+    KAISTRGBDataset,
     detection_collate,
 )
 from data.dataloaders import build_loader
@@ -177,13 +179,48 @@ def _load_checkpoint_model(
     )
 
 
-def _build_loader(data_root: str, domain: str, batch_size: int, workers: int, device):
-    if domain == "ir":
-        dataset = FLIRIRValDataset(data_root, split="validation")
+def _build_loader(
+    data_root: str,
+    domain: str,
+    batch_size: int,
+    workers: int,
+    device,
+    *,
+    dataset: str = "flir",
+    annotation_root: str | None = None,
+    split_dir: str | None = None,
+    include_empty_val: bool = False,
+    include_cyclist: bool = True,
+    ignore_heavy_occlusion: bool = True,
+):
+    if dataset == "kaist":
+        if domain == "ir":
+            val_dataset = KAISTIRValDataset(
+                data_root,
+                split="validation",
+                annotation_root=annotation_root,
+                split_dir=split_dir,
+                include_cyclist=include_cyclist,
+                ignore_heavy_occlusion=ignore_heavy_occlusion,
+                nonempty_only=not include_empty_val,
+            )
+        else:
+            val_dataset = KAISTRGBDataset(
+                data_root,
+                split="validation",
+                annotation_root=annotation_root,
+                split_dir=split_dir,
+                include_cyclist=include_cyclist,
+                ignore_heavy_occlusion=ignore_heavy_occlusion,
+                nonempty_only=not include_empty_val,
+            )
     else:
-        dataset = FLIRRGBDataset(data_root, split="validation")
+        if domain == "ir":
+            val_dataset = FLIRIRValDataset(data_root, split="validation")
+        else:
+            val_dataset = FLIRRGBDataset(data_root, split="validation")
     settings = EvalLoaderConfig(batch_size=batch_size, num_workers=workers)
-    return build_loader(dataset, settings, collate_fn=detection_collate, device=device,
+    return build_loader(val_dataset, settings, collate_fn=detection_collate, device=device,
                         shuffle=False, drop_last=False,
                         generator=torch.Generator().manual_seed(settings.seed))
 
@@ -284,8 +321,19 @@ def evaluate(args) -> dict:
 
     device = torch.device(args.device)
     model_key = getattr(args, "model_key", "student")
+    dataset_name = getattr(args, "dataset", "flir")
+    loader_kwargs = {}
+    if dataset_name != "flir":
+        loader_kwargs = {
+            "dataset": dataset_name,
+            "annotation_root": getattr(args, "annotation_root", None),
+            "split_dir": getattr(args, "split_dir", None),
+            "include_empty_val": getattr(args, "include_empty_val", False),
+            "include_cyclist": not getattr(args, "no_cyclist_as_person", False),
+            "ignore_heavy_occlusion": not getattr(args, "keep_heavy_occlusion", False),
+        }
     loader = _build_loader(
-        args.data_root, args.domain, args.batch_size, args.workers, device
+        args.data_root, args.domain, args.batch_size, args.workers, device, **loader_kwargs
     )
 
     if model_key in MODEL_KEYS:
@@ -367,6 +415,27 @@ def parse_args(argv=None):
     )
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--data-root", "--data_root", dest="data_root", required=True)
+    parser.add_argument("--dataset", choices=("flir", "kaist"), default="flir")
+    parser.add_argument(
+        "--annotation-root", "--annotation_root", dest="annotation_root", default=None,
+        help="Optional KAIST annotation directory (e.g., AR-CNN KAIST-Paired .txt or Kaggle XML)",
+    )
+    parser.add_argument(
+        "--split-dir", "--split_dir", dest="split_dir", default=None,
+        help="Optional directory containing KAIST split files (defaults to splits/ inside --annotation-root or --data-root)",
+    )
+    parser.add_argument(
+        "--include-empty-val", action="store_true", default=False,
+        help="Evaluate on all 2,252 KAIST test images instead of D3T's non-empty subset (~1,216)",
+    )
+    parser.add_argument(
+        "--no-cyclist-as-person", action="store_true", default=False,
+        help="Do not map KAIST 'cyclist' labels to 'person'",
+    )
+    parser.add_argument(
+        "--keep-heavy-occlusion", action="store_true", default=False,
+        help="Keep KAIST person boxes with occlusion == 2",
+    )
     parser.add_argument("--domain", choices=("ir", "rgb"), default="ir")
     parser.add_argument(
         "--model-key",
