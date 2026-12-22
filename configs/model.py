@@ -40,8 +40,12 @@ class FCOSModelConfig:
         )
         if self.num_classes != len(self.class_names):
             raise ValueError("num_classes must match class_names")
-        if self.class_names != ("person", "car", "bicycle"):
-            raise ValueError("class_names must be ('person', 'car', 'bicycle')")
+        if (
+            not self.class_names
+            or any(not isinstance(name, str) or not name.strip() for name in self.class_names)
+            or len(set(self.class_names)) != len(self.class_names)
+        ):
+            raise ValueError("class_names must contain unique non-empty class labels")
         if not 0 <= self.trainable_backbone_layers <= 5:
             raise ValueError("trainable_backbone_layers must be in [0, 5]")
         if not self.min_sizes or any(size <= 0 for size in self.min_sizes):

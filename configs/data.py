@@ -2,21 +2,56 @@
 
 from dataclasses import dataclass, field
 import math
+from typing import Optional, Tuple
+
+
+SUPPORTED_DATASETS: Tuple[str, ...] = ("flir", "kaist")
+DATASET_CLASS_NAMES = {
+    "flir": ("person", "car", "bicycle"),
+    "kaist": ("person",),
+}
 
 
 @dataclass
 class DataConfig:
     root: str = "/home/intern/D3T/data/align"
+    dataset: str = "flir"
+    annotation_root: Optional[str] = None
+    split_dir: Optional[str] = None
     rgb_min_area: float = 16.0
     ir_val_min_area: float = 0.0
     # LVIS Repeat Factor Sampling threshold for labeled RGB source loader (0 disables).
     rgb_rfs_threshold: float = 0.25
+    # KAIST-specific D3T protocol options (ignored when dataset='flir').
+    kaist_eval_nonempty_only: bool = True
+    kaist_include_cyclist: bool = True
+    kaist_ignore_heavy_occlusion: bool = True
 
     def __post_init__(self):
+        if not isinstance(self.dataset, str) or self.dataset.strip().lower() not in SUPPORTED_DATASETS:
+            raise ValueError(f"dataset must be one of {SUPPORTED_DATASETS}")
+        self.dataset = self.dataset.strip().lower()
+        for opt_name in ("annotation_root", "split_dir"):
+            opt_val = getattr(self, opt_name)
+            if opt_val is not None:
+                if not isinstance(opt_val, str) or not opt_val.strip():
+                    raise ValueError(f"{opt_name} must be None or a non-empty path string")
+                setattr(self, opt_name, opt_val.strip())
+        for flag_name in (
+            "kaist_eval_nonempty_only",
+            "kaist_include_cyclist",
+            "kaist_ignore_heavy_occlusion",
+        ):
+            if not isinstance(getattr(self, flag_name), bool):
+                raise ValueError(f"{flag_name} must be a boolean")
         for name in ("rgb_min_area", "ir_val_min_area", "rgb_rfs_threshold"):
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value < 0.0:
                 raise ValueError(f"{name} must be finite and non-negative")
+
+    @property
+    def class_names(self) -> Tuple[str, ...]:
+        return DATASET_CLASS_NAMES[self.dataset]
 
 
 @dataclass

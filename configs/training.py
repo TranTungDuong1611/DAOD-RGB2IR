@@ -1,6 +1,6 @@
 """Optimizer, monitoring and effective top-level training configuration."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 from typing import Optional, Tuple
 
@@ -118,6 +118,26 @@ class TrainingConfig:
     checkpoint_period: int = 5000
 
     def __post_init__(self):
+        if (
+            self.data.dataset == "kaist"
+            and self.model.class_names == FCOSModelConfig.class_names
+        ):
+            self.model = replace(
+                self.model,
+                num_classes=len(self.data.class_names),
+                class_names=self.data.class_names,
+            )
+        if len(self.distill.class_min_hm_scales) != self.model.num_classes:
+            if self.distill.class_min_hm_scales == DistillConfig.class_min_hm_scales:
+                self.distill = replace(
+                    self.distill,
+                    class_min_hm_scales=(1.0,) * self.model.num_classes,
+                )
+            else:
+                raise ValueError(
+                    f"distill.class_min_hm_scales length ({len(self.distill.class_min_hm_scales)}) "
+                    f"must match model.num_classes ({self.model.num_classes})"
+                )
         if self.total_iters <= 0:
             raise ValueError("total_iters must be positive")
         self.curriculum = self.curriculum.resolved(self.total_iters)

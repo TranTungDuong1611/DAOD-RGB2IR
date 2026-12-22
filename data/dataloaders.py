@@ -11,6 +11,12 @@ from .datasets import (
     FLIRIRValDataset,
     _resolve_split_file,
 )
+from .kaist import (
+    KAISTIRDataset,
+    KAISTIRValDataset,
+    KAISTRGBDataset,
+)
+from .kaist_splits import disjoint_kaist_train_stems
 from .preprocessing import parse_voc_xml
 
 
@@ -31,7 +37,7 @@ def ir_collate(batch: List) -> Tuple[torch.Tensor, Tuple[str, ...]]:
 
 
 def _disjoint_train_stems(root):
-    """Partition the manifest before modality-specific missing-file filtering."""
+    """Partition the FLIR manifest before modality-specific missing-file filtering."""
 
     stems = read_split_file(_resolve_split_file(Path(root), "train"))
     if len(stems) < 2:
@@ -42,7 +48,19 @@ def _disjoint_train_stems(root):
     return stems[:midpoint], stems[midpoint:]
 
 
-def compute_repeat_factors(dataset: FLIRRGBDataset, threshold: float) -> torch.Tensor:
+def disjoint_train_stems(data_config) -> Tuple[List[str], List[str]]:
+    """Partition source/target training stems according to the configured dataset."""
+    dataset_name = getattr(data_config, "dataset", "flir")
+    if dataset_name == "kaist":
+        return disjoint_kaist_train_stems(
+            data_config.root,
+            annotation_root=getattr(data_config, "annotation_root", None),
+            split_dir=getattr(data_config, "split_dir", None),
+        )
+    return _disjoint_train_stems(data_config.root)
+
+
+def compute_repeat_factors(dataset, threshold: float) -> torch.Tensor:
     """Compute LVIS-style per-image repeat factors for labeled source sampling."""
     if isinstance(threshold, bool) or not math.isfinite(threshold) or threshold < 0.0:
         raise ValueError("repeat factor threshold must be finite and non-negative")
@@ -55,14 +73,18 @@ def compute_repeat_factors(dataset: FLIRRGBDataset, threshold: float) -> torch.T
     image_categories: List[set[str]] = []
     category_counts: Dict[str, int] = {}
     min_area = float(dataset.min_area)
+    use_dataset_parser = hasattr(dataset, "parse_objects_for_stem")
     for stem in dataset.stems:
-        ann_path = dataset.root / "Annotations" / f"{stem}.xml"
         present: set[str] = set()
-        if ann_path.is_file():
-            for obj in parse_voc_xml(ann_path):
-                x1, y1, x2, y2 = obj["box"]
-                if (x2 - x1) * (y2 - y1) >= min_area:
-                    present.add(obj["label"])
+        if use_dataset_parser:
+            objects = dataset.parse_objects_for_stem(stem)
+        else:
+            ann_path = dataset.root / "Annotations" / f"{stem}.xml"
+            objects = parse_voc_xml(ann_path) if ann_path.is_file() else []
+        for obj in objects:
+            x1, y1, x2, y2 = obj["box"]
+            if (x2 - x1) * (y2 - y1) >= min_area:
+                present.add(obj["label"])
         image_categories.append(present)
         for label in present:
             category_counts[label] = category_counts.get(label, 0) + 1
@@ -91,10 +113,60 @@ def build_loader(
     )
 
 
+def _make_rgb_dataset(data_config, *, split: str, stems=None, nonempty_only: bool = False):
+    dataset_name = getattr(data_config, "dataset", "flir")
+    if dataset_name == "kaist":
+        return KAISTRGBDataset(
+            data_config.root,
+            split=split,
+            stems=stems,
+            min_area=data_config.rgb_min_area,
+            annotation_root=data_config.annotation_root,
+            split_dir=data_config.split_dir,
+            include_cyclist=data_config.kaist_include_cyclist,
+            ignore_heavy_occlusion=data_config.kaist_ignore_heavy_occlusion,
+            nonempty_only=nonempty_only,
+        )
+    return FLIRRGBDataset(
+        data_config.root, split=split, stems=stems, min_area=data_config.rgb_min_area
+    )
+
+
+def _make_ir_train_dataset(data_config, *, split: str = "train", stems=None):
+    dataset_name = getattr(data_config, "dataset", "flir")
+    if dataset_name == "kaist":
+        return KAISTIRDataset(
+            data_config.root,
+            split=split,
+            stems=stems,
+            annotation_root=data_config.annotation_root,
+            split_dir=data_config.split_dir,
+        )
+    return FLIRIRDataset(data_config.root, split=split, stems=stems)
+
+
+def _make_ir_val_dataset(data_config, *, split: str = "validation"):
+    dataset_name = getattr(data_config, "dataset", "flir")
+    if dataset_name == "kaist":
+        return KAISTIRValDataset(
+            data_config.root,
+            split=split,
+            min_area=data_config.ir_val_min_area,
+            annotation_root=data_config.annotation_root,
+            split_dir=data_config.split_dir,
+            include_cyclist=data_config.kaist_include_cyclist,
+            ignore_heavy_occlusion=data_config.kaist_ignore_heavy_occlusion,
+            nonempty_only=data_config.kaist_eval_nonempty_only,
+        )
+    return FLIRIRValDataset(
+        data_config.root, split=split, min_area=data_config.ir_val_min_area
+    )
+
+
 def build_rgb_train_dataloader(config, *, stems=None):
     if stems is None:
-        stems, _ = _disjoint_train_stems(config.data.root)
-    dataset = FLIRRGBDataset(config.data.root, split="train", stems=stems, min_area=config.data.rgb_min_area)
+        stems, _ = disjoint_train_stems(config.data)
+    dataset = _make_rgb_dataset(config.data, split="train", stems=stems)
     settings = config.loader.train
     sampler = None
     if settings.shuffle and config.data.rgb_rfs_threshold > 0.0 and len(dataset) > 0:
@@ -113,15 +185,20 @@ def build_rgb_train_dataloader(config, *, stems=None):
 
 def build_ir_train_dataloader(config, *, stems=None):
     if stems is None:
-        _, stems = _disjoint_train_stems(config.data.root)
-    dataset = FLIRIRDataset(config.data.root, split="train", stems=stems)
+        _, stems = disjoint_train_stems(config.data)
+    dataset = _make_ir_train_dataset(config.data, split="train", stems=stems)
     settings = config.loader.train
     return build_loader(dataset, settings, collate_fn=ir_collate, device=config.device,
                         shuffle=settings.shuffle, drop_last=settings.drop_last)
 
 
 def build_rgb_val_dataloader(config):
-    dataset = FLIRRGBDataset(config.data.root, split="validation", min_area=config.data.rgb_min_area)
+    nonempty = (
+        config.data.kaist_eval_nonempty_only
+        if getattr(config.data, "dataset", "flir") == "kaist"
+        else False
+    )
+    dataset = _make_rgb_dataset(config.data, split="validation", nonempty_only=nonempty)
     settings = config.loader.eval
     return build_loader(dataset, settings, collate_fn=detection_collate, device=config.device,
                         shuffle=settings.shuffle, drop_last=False,
@@ -129,7 +206,7 @@ def build_rgb_val_dataloader(config):
 
 
 def build_ir_val_dataloader(config):
-    dataset = FLIRIRValDataset(config.data.root, split="validation", min_area=config.data.ir_val_min_area)
+    dataset = _make_ir_val_dataset(config.data, split="validation")
     settings = config.loader.eval
     return build_loader(dataset, settings, collate_fn=detection_collate, device=config.device,
                         shuffle=settings.shuffle, drop_last=False,
@@ -137,7 +214,7 @@ def build_ir_val_dataloader(config):
 
 
 def build_dataloaders(config) -> Dict[str, DataLoader]:
-    source_stems, target_stems = _disjoint_train_stems(config.data.root)
+    source_stems, target_stems = disjoint_train_stems(config.data)
     return {
         "rgb_train": build_rgb_train_dataloader(config, stems=source_stems),
         "ir_train": build_ir_train_dataloader(config, stems=target_stems),
