@@ -146,6 +146,7 @@ def _build_model_from_checkpoint(
     saved_model = metadata.get("model", metadata.get("config", {}).get("model", {}))
     model_config = FCOSModelConfig(**{
         "backbone": "resnet50",
+        "bbox_reg_mode": "relu",
         **saved_model,
         "weights": None,
         "pretrained_backbone": False,

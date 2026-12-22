@@ -107,7 +107,7 @@ class RGBBaselineIntegrationTests(unittest.TestCase):
                 eval=EvalLoaderConfig(batch_size=2, num_workers=0),
             ),
             aug=AugConfig(hflip_prob=0.0, blur_prob=0.0,
-                          brightness_prob=0.0, contrast_prob=0.0),
+                          brightness_prob=0.0, contrast_prob=0.0, strong_aug=False),
             workflow='rgb_baseline',
             loss=LossConfig(sup_weight_cls=2.0, weight_logits=4.0),
             total_iters=1,

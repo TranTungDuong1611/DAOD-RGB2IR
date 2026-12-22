@@ -249,7 +249,7 @@ class RandomMonoCLAHEBezierTests(unittest.TestCase):
     def test_route_data_flow_is_invariant_to_gt_boxes_in_default_mode(self):
         image = torch.rand(1, 3, 24, 24)
         config = TrainingConfig(
-            aug=AugConfig(hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0),
+            aug=AugConfig(hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0, strong_aug=False),
         )
         t_with_box = {"boxes": torch.tensor([[2.0, 2.0, 14.0, 14.0]]), "labels": torch.tensor([0])}
         t_empty = {"boxes": torch.empty(0, 4), "labels": torch.empty(0, dtype=torch.long)}

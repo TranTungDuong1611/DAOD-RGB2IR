@@ -37,7 +37,7 @@ def bridge_config(output_dir="outputs", **kwargs):
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
         gan_bridge=gan_bridge,
-        aug=configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0),
+        aug=configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0, strong_aug=False),
         workflow="gan_bridge", total_iters=total_iters, device="cpu", output_dir=output_dir,
         **kwargs,
     )

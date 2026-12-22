@@ -242,6 +242,7 @@ def build_fcos_model(
         base_detector.head,
         num_classes=config.model.num_classes,
         classification_init_mode=config.model.classification_init_mode,
+        bbox_reg_mode=config.model.bbox_reg_mode,
     )
     # Apply the effective settings to freshly built or supplied FCOS detectors.
     base_detector.transform.min_size = config.model.min_sizes

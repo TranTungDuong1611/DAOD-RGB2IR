@@ -210,6 +210,7 @@ class FactoryTests(unittest.TestCase):
             model=FCOSModelConfig(backbone="vgg16", weights="DEFAULT", min_sizes=(64,), max_size=128),
             device="cpu",
         )
+        self.assertEqual(vgg_cfg.model.bbox_reg_mode, "exp_scale")
         build_fcos_model(vgg_cfg, detector_builder=capture_builder)
         self.assertIsNone(calls["weights"])
         self.assertEqual(calls["weights_backbone"], VGG16_Weights.IMAGENET1K_V1)
@@ -218,6 +219,7 @@ class FactoryTests(unittest.TestCase):
             model=FCOSModelConfig(backbone="vgg16_bn", weights="DEFAULT", min_sizes=(64,), max_size=128),
             device="cpu",
         )
+        self.assertEqual(vgg_bn_cfg.model.bbox_reg_mode, "exp_scale")
         build_fcos_model(vgg_bn_cfg, detector_builder=capture_builder)
         self.assertIsNone(calls["weights"])
         self.assertEqual(calls["weights_backbone"], VGG16_BN_Weights.IMAGENET1K_V1)
@@ -226,6 +228,7 @@ class FactoryTests(unittest.TestCase):
             model=FCOSModelConfig(backbone="resnet50", weights="DEFAULT", min_sizes=(64,), max_size=128),
             device="cpu",
         )
+        self.assertEqual(res_cfg.model.bbox_reg_mode, "relu")
         build_fcos_model(res_cfg, detector_builder=capture_builder)
         self.assertEqual(calls["weights"], FCOS_ResNet50_FPN_Weights.DEFAULT)
         self.assertIsNone(calls["weights_backbone"])
@@ -305,7 +308,14 @@ class FactoryTests(unittest.TestCase):
         ])
         sup = wrapper.supervised_from_output(output, targets)
         self.assertTrue(all(torch.isfinite(loss) for loss in sup.losses.values()))
+        # Verify exp_scale produces strictly positive boxes (0% dead zero-area boxes) and Scale grads.
+        decoded_wh = output.predictions[0].boxes[:, 2:] - output.predictions[0].boxes[:, :2]
+        self.assertTrue(bool((decoded_wh > 0).all().item()))
         sum(sup.losses.values()).backward()
+        scales = wrapper.adapter.detector.head.regression_head.scales
+        self.assertIsNotNone(scales)
+        self.assertEqual(len(scales), 5)
+        self.assertTrue(any(s.scale.grad is not None and s.scale.grad.abs().item() > 0 for s in scales))
         self.assertEqual(
             wrapper.adapter.detector.backbone.body.return_layers,
             {"32": "0", "42": "1", "43": "2"},

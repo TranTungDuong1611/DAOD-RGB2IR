@@ -22,6 +22,7 @@ from config import (
     PseudoLabelEvalConfig,
     RandomMonoCLAHEBezierConfig,
     SUPPORTED_BACKBONES,
+    SUPPORTED_BBOX_REG_MODES,
     TrainLoaderConfig,
     TrainingConfig,
 )
@@ -63,6 +64,7 @@ def build_training_config(args) -> TrainingConfig:
             num_classes=NUM_CLASSES,
             class_names=tuple(FLIR_CLASSES),
             backbone=args.backbone,
+            bbox_reg_mode=args.bbox_reg_mode,
             weights=args.weights,
             classification_init_mode=ClassificationInitMode(
                 args.classification_init
@@ -131,6 +133,7 @@ def build_training_config(args) -> TrainingConfig:
             blur_prob=args.blur_prob,
             brightness_prob=args.brightness_prob,
             contrast_prob=args.contrast_prob,
+            strong_aug=args.strong_aug,
             mic_prob=args.mic_prob,
             mic_patch_size=args.mic_patch_size,
             mic_mask_ratio=args.mic_mask_ratio,
@@ -178,12 +181,14 @@ def main(args) -> None:
     logger.info("Training log -> %s", log_path)
     device = torch.device(config.device)
     logger.info(
-        "FLIR D3T: workflow=%s teacher_mode=%s backbone=%s mode=%s weights=%s device=%s total_iters=%d grad_accum=%d eff_batch=%d",
+        "FLIR D3T: workflow=%s teacher_mode=%s backbone=%s bbox_reg=%s mode=%s weights=%s strong_aug=%s device=%s total_iters=%d grad_accum=%d eff_batch=%d",
         config.workflow,
         config.teacher_mode,
         config.model.backbone,
+        config.model.bbox_reg_mode,
         config.model.classification_init_mode.value,
         config.model.weights or "none",
+        config.aug.strong_aug,
         device,
         config.total_iters,
         config.grad_accum_steps,
@@ -337,6 +342,12 @@ def parse_args(argv=None):
         default=defaults.model.backbone,
         help="FCOS backbone architecture ('resnet50', 'vgg16', or 'vgg16_bn')",
     )
+    parser.add_argument(
+        "--bbox-reg-mode",
+        choices=SUPPORTED_BBOX_REG_MODES,
+        default=None,
+        help="FCOS bbox regression head mode ('exp_scale' default for vgg16/vgg16_bn, 'relu' default for resnet50)",
+    )
     parser.add_argument("--trainable_backbone_layers", type=int, default=defaults.model.trainable_backbone_layers)
     parser.add_argument(
         "--weights",
@@ -480,6 +491,19 @@ def parse_args(argv=None):
     parser.add_argument("--blur-prob", type=float, default=defaults.aug.blur_prob)
     parser.add_argument("--brightness-prob", type=float, default=defaults.aug.brightness_prob)
     parser.add_argument("--contrast-prob", type=float, default=defaults.aug.contrast_prob)
+    parser.add_argument(
+        "--strong-aug",
+        dest="strong_aug",
+        action="store_true",
+        help="Enable D3T-style strong augmentation (ColorJitter + RandomGrayscale + Blur + 3x RandomErasing)",
+    )
+    parser.add_argument(
+        "--no-strong-aug",
+        dest="strong_aug",
+        action="store_false",
+        help="Disable D3T-style strong augmentation and fall back to mild photometric augmentation",
+    )
+    parser.set_defaults(strong_aug=defaults.aug.strong_aug)
     parser.add_argument(
         "--mic-prob", type=float, default=defaults.aug.mic_prob,
         help="Probability of applying Small-Patch MIC to each unlabeled ir_real student image",

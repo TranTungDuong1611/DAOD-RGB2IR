@@ -7,6 +7,7 @@ from .types import ClassificationInitMode
 
 
 SUPPORTED_BACKBONES = ("resnet50", "vgg16", "vgg16_bn")
+SUPPORTED_BBOX_REG_MODES = ("relu", "exp_scale")
 
 
 @dataclass
@@ -15,6 +16,7 @@ class FCOSModelConfig:
     num_classes: int = 3
     class_names: Tuple[str, ...] = ("person", "car", "bicycle")
     backbone: str = "vgg16_bn"
+    bbox_reg_mode: Optional[str] = None
     weights: Optional[str] = "DEFAULT"
     classification_init_mode: ClassificationInitMode = ClassificationInitMode.COCO_TOWER
     pretrained_backbone: Optional[bool] = None
@@ -36,6 +38,16 @@ class FCOSModelConfig:
         self.backbone = str(self.backbone).strip().lower()
         if self.backbone not in SUPPORTED_BACKBONES:
             raise ValueError(f"backbone must be one of {SUPPORTED_BACKBONES}")
+        if self.bbox_reg_mode is None:
+            self.bbox_reg_mode = (
+                "exp_scale" if self.backbone in {"vgg16", "vgg16_bn"} else "relu"
+            )
+        else:
+            self.bbox_reg_mode = str(self.bbox_reg_mode).strip().lower()
+        if self.bbox_reg_mode not in SUPPORTED_BBOX_REG_MODES:
+            raise ValueError(
+                f"bbox_reg_mode must be one of {SUPPORTED_BBOX_REG_MODES}"
+            )
         if isinstance(self.weights, str) and self.weights.strip().lower() in {"none", ""}:
             self.weights = None
         if self.pretrained_backbone is None:
@@ -65,4 +77,4 @@ class FCOSModelConfig:
             raise ValueError("detection top-k values must be positive")
 
 
-__all__ = ['FCOSModelConfig', 'SUPPORTED_BACKBONES']
+__all__ = ['FCOSModelConfig', 'SUPPORTED_BACKBONES', 'SUPPORTED_BBOX_REG_MODES']

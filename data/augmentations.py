@@ -36,6 +36,15 @@ class StudentAugmentor:
         self.randommono_clahe_bezier = RandomMonoCLAHEBezier(
             config.randommono_clahe_bezier
         )
+        self._strong_color_jitter = T.ColorJitter(
+            brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1
+        )
+        self._strong_grayscale = T.RandomGrayscale(p=0.2)
+        self._strong_erasing_stages = (
+            (0.7, (0.05, 0.2), (0.3, 3.3)),
+            (0.5, (0.02, 0.2), (0.1, 6.0)),
+            (0.3, (0.02, 0.2), (0.05, 8.0)),
+        )
 
     def apply_weak_aug(
         self, 
@@ -104,6 +113,56 @@ class StudentAugmentor:
                 img = torch.clamp((img - mean) * factor + mean, 0.0, 1.0)
 
             augmented.append(img.clone() if img is image else img)
+
+        return torch.stack(augmented, dim=0)
+
+    def apply_strong_aug(
+        self, images: torch.Tensor, *, include_erasing: bool = True
+    ) -> torch.Tensor:
+        """Apply D3T-style strong augmentation per image on [B, 3, H, W] tensors in [0, 1].
+
+        Components match D3T's StrongAug: ColorJitter(0.4,0.4,0.4,0.1, p=0.8),
+        RandomGrayscale(p=0.2), GaussianBlur(sigma in [0.1, 2.0], p=0.5), and
+        3-stage RandomErasing (uniform random fill in [0, 1]) when include_erasing=True.
+        """
+        if images.ndim != 4:
+            raise ValueError(f"Expected 4D [B, C, H, W] batch tensor, got shape {tuple(images.shape)}")
+        if images.shape[0] == 0:
+            return images.clone()
+
+        _, _, height, width = images.shape
+        blur_k = min(
+            5,
+            height if height % 2 == 1 else height - 1,
+            width if width % 2 == 1 else width - 1,
+        )
+
+        augmented = []
+        for image in images:
+            img = image.clone()
+            if random.random() < 0.8:
+                img = self._strong_color_jitter(img)
+            img = self._strong_grayscale(img)
+            if blur_k >= 3 and random.random() < 0.5:
+                sigma = random.uniform(0.1, 2.0)
+                img = TF.gaussian_blur(img, kernel_size=[blur_k, blur_k], sigma=[sigma, sigma])
+            if include_erasing:
+                # RandomGrayscale returns a 0-stride expanded view across channels; clone before in-place erasing.
+                img = img.clone()
+                for prob, scale, ratio in self._strong_erasing_stages:
+                    if random.random() >= prob:
+                        continue
+                    top, left, box_h, box_w, _ = T.RandomErasing.get_params(
+                        img, scale=scale, ratio=ratio, value=[0.0]
+                    )
+                    if 0 < box_h < height and 0 < box_w < width:
+                        noise = torch.rand(
+                            (img.shape[0], box_h, box_w),
+                            device=img.device,
+                            dtype=img.dtype,
+                        )
+                        img[:, top : top + box_h, left : left + box_w] = noise
+            augmented.append(img.clamp(0.0, 1.0))
 
         return torch.stack(augmented, dim=0)
 

@@ -7,6 +7,7 @@ from configs.types import (
 from configs.model import (
     FCOSModelConfig,
     SUPPORTED_BACKBONES,
+    SUPPORTED_BBOX_REG_MODES,
 )
 from configs.data import (
     DataConfig,
@@ -51,6 +52,7 @@ __all__ = [
     'DistillConfig',
     'FCOSModelConfig',
     'SUPPORTED_BACKBONES',
+    'SUPPORTED_BBOX_REG_MODES',
     'EMAConfig',
     'SoftSAGAConfig',
     'RandomMonoCLAHEBezierConfig',

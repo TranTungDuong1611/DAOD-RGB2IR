@@ -32,20 +32,56 @@ from .detector_adapter import (
 )
 
 
+class Scale(nn.Module):
+    """Learnable per-FPN-level scalar multiplier for FCOS bbox regression (D3T/FCOS)."""
+
+    def __init__(self, init_value: float = 1.0) -> None:
+        super().__init__()
+        self.scale = nn.Parameter(torch.tensor(float(init_value), dtype=torch.float32))
+
+    def forward(self, x: Tensor) -> Tensor:
+        return x * self.scale
+
+
 class _RegressionHeadWithoutCenterness(nn.Module):
     """Torchvision regression tower and predictor without the old ctrness head."""
 
-    def __init__(self, conv: nn.Module, bbox_reg: nn.Module, num_anchors: int):
+    def __init__(
+        self,
+        conv: nn.Module,
+        bbox_reg: nn.Module,
+        num_anchors: int,
+        *,
+        bbox_reg_mode: str = "relu",
+        num_levels: int = 5,
+    ):
         super().__init__()
+        if bbox_reg_mode not in {"relu", "exp_scale"}:
+            raise ValueError("bbox_reg_mode must be 'relu' or 'exp_scale'")
         self.conv = conv
         self.bbox_reg = bbox_reg
         self.num_anchors = num_anchors
+        self.bbox_reg_mode = bbox_reg_mode
+        self.scales = (
+            nn.ModuleList([Scale(1.0) for _ in range(num_levels)])
+            if bbox_reg_mode == "exp_scale"
+            else None
+        )
 
     def forward(self, features: Sequence[Tensor]) -> Tensor:
+        if self.scales is not None and len(features) != len(self.scales):
+            raise ValueError(
+                f"Expected {len(self.scales)} FPN levels for exp_scale regression, got {len(features)}"
+            )
         outputs = []
-        for feature in features:
+        for level, feature in enumerate(features):
             regression_feature = self.conv(feature)
-            regression = F.relu(self.bbox_reg(regression_feature))
+            raw_reg = self.bbox_reg(regression_feature)
+            if self.scales is not None:
+                # D3T/FCOS per-level Scale + exp(); clamp exponent to avoid numerical overflow.
+                regression = torch.exp(self.scales[level](raw_reg).clamp(min=-10.0, max=6.0))
+            else:
+                regression = F.relu(raw_reg)
             batch, _, height, width = regression.shape
             regression = regression.view(
                 batch, self.num_anchors, 4, height, width
@@ -91,6 +127,8 @@ class FCOSIoUHead(nn.Module):
         base_head: FCOSHead,
         num_classes: int,
         classification_init_mode: ClassificationInitMode,
+        *,
+        bbox_reg_mode: str = "relu",
     ) -> None:
         super().__init__()
         if num_classes <= 0:
@@ -145,11 +183,13 @@ class FCOSIoUHead(nn.Module):
             conv=copy.deepcopy(base_regression.conv),
             bbox_reg=copy.deepcopy(base_regression.bbox_reg),
             num_anchors=num_anchors,
+            bbox_reg_mode=bbox_reg_mode,
         )
         self.quality_predictor = _new_quality_predictor(
             in_channels, num_anchors
         )
         self.classification_init_mode = mode
+        self.bbox_reg_mode = bbox_reg_mode
         self.num_classes = num_classes
         self.num_anchors = num_anchors
 
@@ -577,5 +617,6 @@ __all__ = [
     "ClassificationInitMode",
     "FCOSAdapterContext",
     "FCOSIoUHead",
+    "Scale",
     "TorchvisionFCOSAdapter",
 ]

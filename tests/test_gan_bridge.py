@@ -173,7 +173,7 @@ class BridgeDataFlowTests(unittest.TestCase):
         self.images[:, 0] = 1.0
         self.target = {"boxes": torch.tensor([[1., 2., 4., 6.]]), "labels": torch.tensor([0]), "stem": "source"}
         config = TrainingConfig(
-            aug=AugConfig(hflip_prob=flip, blur_prob=0, brightness_prob=0, contrast_prob=0),
+            aug=AugConfig(hflip_prob=flip, blur_prob=0, brightness_prob=0, contrast_prob=0, strong_aug=False),
             intermediate_domain=intermediate_domain,
         )
         self.generator = FirstChannelGenerator()

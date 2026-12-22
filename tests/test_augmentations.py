@@ -25,6 +25,7 @@ def test_aug_config_defaults_and_validation():
     assert defaults.brightness_mag == 0.2
     assert defaults.contrast_prob == 0.5
     assert defaults.contrast_mag == 0.2
+    assert defaults.strong_aug is True
     assert defaults.mic_prob == 0.8
     assert defaults.mic_patch_size == 32
     assert defaults.mic_mask_ratio == 0.35
@@ -38,6 +39,7 @@ def test_aug_config_defaults_and_validation():
         {"brightness_mag": -0.1},
         {"contrast_mag": 1.2},
         {"blur_sigma_max": 0.05},
+        {"strong_aug": "yes"},
         {"mic_patch_size": 0},
         {"mic_patch_size": True},
         {"mic_patch_size": 32.0},
@@ -108,6 +110,7 @@ def test_mic_mask_fills_patches_with_per_channel_mean_and_respects_boundaries():
             blur_prob=0.0,
             brightness_prob=0.0,
             contrast_prob=0.0,
+            strong_aug=False,
             mic_prob=1.0,
             mic_patch_size=32,
             mic_mask_ratio=0.35,
@@ -178,6 +181,7 @@ def test_data_flow_applies_mic_only_to_unlabeled_ir_real_student_views():
             blur_prob=0.0,
             brightness_prob=0.0,
             contrast_prob=0.0,
+            strong_aug=False,
             mic_prob=1.0,
             mic_patch_size=16,
             mic_mask_ratio=0.5,
@@ -242,3 +246,56 @@ def test_cli_parses_mic_and_stage5_defaults_and_overrides():
     assert custom_cfg.aug.mic_patch_size == 16
     assert custom_cfg.aug.mic_mask_ratio == 0.25
     assert custom_cfg.loss.feature_consistency_stage5_scale == 0.25
+
+
+def test_strong_aug_stays_bounded_modifies_images_and_avoids_double_masking_ir_real():
+    random.seed(99)
+    torch.manual_seed(99)
+    cfg = TrainingConfig(aug=AugConfig(hflip_prob=0.0, strong_aug=True, mic_prob=0.8))
+    augmentor = StudentAugmentor(cfg)
+
+    images = torch.rand(4, 3, 64, 64)
+    snapshot = images.clone()
+    strong_out = augmentor.apply_strong_aug(images, include_erasing=True)
+    assert strong_out.shape == images.shape
+    assert torch.equal(images, snapshot)
+    assert float(strong_out.min()) >= 0.0
+    assert float(strong_out.max()) <= 1.0
+    assert not torch.equal(strong_out, images)
+
+    # Tiny images (e.g. 2x4) do not fail blur or erasing bounds.
+    tiny = torch.rand(1, 3, 2, 4)
+    tiny_out = augmentor.apply_strong_aug(tiny, include_erasing=True)
+    assert tiny_out.shape == tiny.shape
+    assert float(tiny_out.min()) >= 0.0 and float(tiny_out.max()) <= 1.0
+
+    # RouteDataFlow skips RandomErasing on ir_real when MIC is enabled, and enables it when MIC is off.
+    rgb_img = torch.rand(1, 3, 64, 64)
+    ir_img = torch.rand(1, 3, 64, 64)
+    target = {"boxes": torch.tensor([[8.0, 8.0, 40.0, 40.0]]), "labels": torch.tensor([0]), "stem": "src"}
+    seen = []
+
+    def spy_strong(imgs, *, include_erasing=True):
+        seen.append(include_erasing)
+        return imgs.clone()
+
+    for mic_prob, expected_ir_erasing in ((0.8, False), (0.0, True)):
+        seen.clear()
+        test_cfg = TrainingConfig(aug=AugConfig(hflip_prob=0.0, strong_aug=True, mic_prob=mic_prob))
+        aug = StudentAugmentor(test_cfg)
+        aug.apply_strong_aug = spy_strong
+        flow = RouteDataFlow(
+            [(rgb_img, [target], ("src",))],
+            [(ir_img, ("tgt",))],
+            device="cpu",
+            augmentor=aug,
+            gan_translator=FrozenGANTranslator(_IdentityGrayGenerator()),
+        )
+        flow.prepare(source_domain="rgb", use_gt=True, student_alpha=1.0, teacher_alpha=1.0, appearance_domain="rgb")
+        flow.prepare(source_domain="ir", use_gt=False, student_alpha=None, teacher_alpha=None, appearance_domain="ir_real")
+        assert seen == [True, expected_ir_erasing]
+
+    # CLI flags toggle strong_aug cleanly.
+    assert build_training_config(parse_args(["--data_root", "synthetic"])).aug.strong_aug is True
+    assert build_training_config(parse_args(["--data_root", "synthetic", "--no-strong-aug"])).aug.strong_aug is False
+    assert build_training_config(parse_args(["--data_root", "synthetic", "--strong-aug"])).aug.strong_aug is True
