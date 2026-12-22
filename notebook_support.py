@@ -21,6 +21,7 @@ def make_training_args(settings):
     options = {
         "total_iters": "--total_iters",
         "batch_size": "--batch_size",
+        "grad_accum_steps": "--grad-accum-steps",
         "eval_batch_size": "--eval_batch_size",
         "workers": "--workers",
         "backbone": "--backbone",
@@ -237,6 +238,12 @@ def preflight(args, manifest=None):
 
                 state = VGG16_Weights.IMAGENET1K_V1.get_state_dict(progress=True, check_hash=True)
                 del state
+        elif config.model.backbone == "vgg16_bn":
+            if config.model.weights or config.model.pretrained_backbone:
+                from torchvision.models import VGG16_BN_Weights
+
+                state = VGG16_BN_Weights.IMAGENET1K_V1.get_state_dict(progress=True, check_hash=True)
+                del state
         elif config.model.weights:
             from torchvision.models.detection import FCOS_ResNet50_FPN_Weights
 
@@ -273,7 +280,8 @@ def preflight(args, manifest=None):
         f"Training: workflow={config.workflow} backbone={config.model.backbone} "
         f"total_iters={config.total_iters} "
         f"bridge_stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
-        f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
+        f"batch={config.loader.train.batch_size}x{config.grad_accum_steps} "
+        f"lr={config.optimizer.base_lr:g} "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
         f"fc=(inter={config.loss.color_consistency_weight:g}, "

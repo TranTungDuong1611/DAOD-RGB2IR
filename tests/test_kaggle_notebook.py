@@ -102,7 +102,7 @@ class KaggleNotebookTests(unittest.TestCase):
         )
         self.assertEqual(SETTINGS["workflow"], "gan_bridge")
         self.assertEqual(SETTINGS["backbone"], defaults.model.backbone)
-        self.assertEqual(SETTINGS["backbone"], "vgg16")
+        self.assertEqual(SETTINGS["backbone"], "vgg16_bn")
         self.assertEqual(SETTINGS["teacher_mode"], defaults.teacher_mode)
         self.assertEqual(SETTINGS["intermediate_domain"], defaults.intermediate_domain)
         self.assertEqual(SETTINGS["clahe_clip_limit"], defaults.randommono_clahe_bezier.clahe_clip_limit)
@@ -153,6 +153,7 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["min_lr_ratio"], defaults.optimizer.min_lr_ratio)
         self.assertEqual(SETTINGS["total_iters"], defaults.total_iters)
         self.assertEqual(SETTINGS["batch_size"], defaults.loader.train.batch_size)
+        self.assertEqual(SETTINGS["grad_accum_steps"], defaults.grad_accum_steps)
         self.assertEqual(SETTINGS["eval_batch_size"], defaults.loader.eval.batch_size)
         self.assertEqual(SETTINGS["eval_every"], defaults.eval_period)
         self.assertEqual(SETTINGS["log_interval"], defaults.log_interval)
@@ -209,7 +210,7 @@ with notebook_support.teacher_threshold_overrides(ns["SETTINGS"]):
 restored_cfg = example_flir.build_training_config(train_args)
 assert restored_cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.workflow == "gan_bridge"
-assert cfg.model.backbone == "vgg16"
+assert cfg.model.backbone == "vgg16_bn"
 assert cfg.model.weights == "DEFAULT"
 assert cfg.model.pretrained_backbone is True
 assert cfg.teacher_mode == "two_teacher"
@@ -352,6 +353,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "data_root": "unused",
             "output_dir": "out",
             "backbone": "resnet50",
+            "grad_accum_steps": 4,
             "workflow": "gan_bridge",
             "gan_weights": "/kaggle/input/flsesim/flsesim_resume_latest.pth",
             "intermediate_domain": "randommono_clahe_bezier",
@@ -394,6 +396,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         })
         cfg = build_training_config(args)
         self.assertEqual(cfg.model.backbone, "resnet50")
+        self.assertEqual(cfg.grad_accum_steps, 4)
         self.assertEqual(cfg.workflow, "gan_bridge")
         self.assertEqual(cfg.gan_bridge.checkpoint, "/kaggle/input/flsesim/flsesim_resume_latest.pth")
         self.assertEqual(cfg.randommono_clahe_bezier.clahe_clip_limit, 2.5)

@@ -152,10 +152,11 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_vgg16_16k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_vgg16_bn_16k",
         "total_iters": defaults.total_iters,
         "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
+        "grad_accum_steps": defaults.grad_accum_steps,
         "eval_batch_size": defaults.loader.eval.batch_size,
         "workers": 0,
         "device": defaults.device,
@@ -303,7 +304,7 @@ def build_notebook(project_root, output_path=None):
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
         Branch: `feat/privileged-rgb-kd-vgg16`.
-        - **Detector backbone:** `vgg16` (ImageNet `VGG16_Weights.IMAGENET1K_V1` pretrained backbone, `trainable_backbone_layers=3` freezing conv1–conv2, FPN P3–P7 tapped at `conv4_3 / conv5_3 / pool5` (`{"22", "29", "30"}`, 512 ch); switchable to `resnet50` via `SETTINGS["backbone"]`).
+        - **Detector backbone:** `vgg16_bn` (ImageNet `VGG16_BN_Weights.IMAGENET1K_V1` pretrained backbone with `FrozenBatchNorm2d`, `trainable_backbone_layers=3` freezing conv1–conv2, FPN P3–P7 tapped at `conv4_3 / conv5_3 / pool5` (`{"32", "42", "43"}`, 512 ch); switchable to `vgg16` or `resnet50` via `SETTINGS["backbone"]`).
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **16,000-step 5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
           Stage 1 (`0→4,000`, 4.0k) `10:0:0:0` → Stage 2 (`4,000→7,000`, 3.0k) `5:3:2:0` → Stage 3 (`7,000→10,000`, 3.0k) `3:3:3:1` → Stage 4 (`10,000→13,500`, 3.5k) `2:2:4:2` → Stage 5 (`13,500→16,000`, 2.5k) `2:1:3:4` (Phase 1 = 4.0k, Phase 2 = 3.0k, Phase 3 = 6.5k, Phase 4 = 2.5k; `ema_start = 2000`, `min_lr_ratio = 0.1`).
@@ -341,7 +342,7 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd-vgg16` (`backbone="vgg16"` with ImageNet pretrained weights) with Kaggle FLIR and F-LSeSim weights
+        Defaults match `feat/privileged-rgb-kd-vgg16` (`backbone="vgg16_bn"` with ImageNet pretrained weights + FrozenBatchNorm2d) with Kaggle FLIR and F-LSeSim weights
         (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
         Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
         modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
