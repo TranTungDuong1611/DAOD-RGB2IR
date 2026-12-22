@@ -19,6 +19,9 @@ def make_training_args(settings):
 
     argv = ["--data_root", str(settings["data_root"]), "--output_dir", str(settings["output_dir"])]
     options = {
+        "dataset": "--dataset",
+        "annotation_root": "--annotation-root",
+        "split_dir": "--split-dir",
         "total_iters": "--total_iters",
         "batch_size": "--batch_size",
         "eval_batch_size": "--eval_batch_size",
@@ -91,6 +94,44 @@ def make_training_args(settings):
                 argv.append(str(value))
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
+    if settings.get("kaist_include_empty_val", False):
+        argv.append("--kaist-include-empty-val")
+    if settings.get("kaist_no_cyclist", False):
+        argv.append("--kaist-no-cyclist")
+    if settings.get("kaist_keep_heavy_occlusion", False):
+        argv.append("--kaist-keep-heavy-occlusion")
+    return parse_args(argv)
+
+
+def make_eval_args(settings, checkpoint, output_path, *, domain="ir", model_key=None):
+    from evaluate_coco import parse_args
+
+    resolved_model_key = str(
+        settings.get("eval_model_key", "all") if model_key is None else model_key
+    )
+    argv = [
+        "--checkpoint", str(checkpoint),
+        "--data-root", str(settings["data_root"]),
+        "--domain", str(domain),
+        "--model-key", resolved_model_key,
+        "--batch-size", str(settings["eval_batch_size"]),
+        "--workers", str(settings["workers"]),
+        "--device", str(settings["device"]),
+        "--output", str(output_path),
+    ]
+    dataset = settings.get("dataset")
+    if dataset is not None:
+        argv.extend(["--dataset", str(dataset)])
+    if settings.get("annotation_root") is not None:
+        argv.extend(["--annotation-root", str(settings["annotation_root"])])
+    if settings.get("split_dir") is not None:
+        argv.extend(["--split-dir", str(settings["split_dir"])])
+    if settings.get("kaist_include_empty_val", False):
+        argv.append("--include-empty-val")
+    if settings.get("kaist_no_cyclist", False):
+        argv.append("--no-cyclist-as-person")
+    if settings.get("kaist_keep_heavy_occlusion", False):
+        argv.append("--keep-heavy-occlusion")
     return parse_args(argv)
 
 
@@ -151,30 +192,96 @@ def _kaggle_input_hints():
     return "\nDetected .pth paths under /kaggle/input:\n  - " + "\n  - ".join(found)
 
 
-def validate_dataset(data_root, batch_size):
-    from data.dataloaders import _disjoint_train_stems
-    from data.datasets import FLIRIRDataset, FLIRIRValDataset, FLIRRGBDataset
+def _kaggle_dir_hints():
+    kaggle_in = Path("/kaggle/input")
+    if not kaggle_in.is_dir():
+        return ""
+    dirs = []
+    for child in sorted(kaggle_in.iterdir()):
+        if not child.is_dir():
+            continue
+        dirs.append(str(child))
+        if child.name == "datasets":
+            for owner in sorted(child.iterdir()):
+                if owner.is_dir():
+                    for ds in sorted(owner.iterdir()):
+                        if ds.is_dir():
+                            dirs.append(str(ds))
+    if not dirs:
+        return ""
+    return "\nDetected dataset directories under /kaggle/input:\n  - " + "\n  - ".join(dirs[:25])
+
+
+def validate_dataset(
+    data_root,
+    batch_size,
+    *,
+    dataset="flir",
+    annotation_root=None,
+    split_dir=None,
+    kaist_eval_nonempty_only=True,
+    kaist_include_cyclist=True,
+    kaist_ignore_heavy_occlusion=True,
+):
+    from configs.data import DataConfig
+    from data.dataloaders import (
+        _make_ir_train_dataset,
+        _make_ir_val_dataset,
+        _make_rgb_dataset,
+        disjoint_train_stems,
+    )
 
     root = Path(data_root)
-    for directory in ("JPEGImages", "Annotations"):
-        if not (root / directory).is_dir():
+    data_cfg = DataConfig(
+        root=str(root),
+        dataset=dataset,
+        annotation_root=annotation_root,
+        split_dir=split_dir,
+        kaist_eval_nonempty_only=kaist_eval_nonempty_only,
+        kaist_include_cyclist=kaist_include_cyclist,
+        kaist_ignore_heavy_occlusion=kaist_ignore_heavy_occlusion,
+    )
+    if data_cfg.dataset == "flir":
+        for directory in ("JPEGImages", "Annotations"):
+            if not (root / directory).is_dir():
+                raise FileNotFoundError(
+                    f"Missing {directory} at {root}; attach the FLIR dataset and check data_root"
+                )
+    elif not root.is_dir():
+        raise FileNotFoundError(
+            f"Missing KAIST data_root at {root}; attach adlteam/kaist-dataset and check data_root"
+            + _kaggle_dir_hints()
+        )
+    if data_cfg.dataset == "kaist" and data_cfg.annotation_root is not None:
+        ann_path = Path(data_cfg.annotation_root)
+        if not ann_path.is_dir():
             raise FileNotFoundError(
-                f"Missing {directory} at {root}; attach the FLIR dataset and check data_root"
+                f"Missing KAIST annotation_root at {ann_path}; attach your kaist-paired dataset and check annotation_root"
+                + _kaggle_dir_hints()
             )
-    source_stems, target_stems = _disjoint_train_stems(root)
-    rgb = FLIRRGBDataset(str(root), split="train", stems=source_stems)
-    ir = FLIRIRDataset(str(root), split="train", stems=target_stems)
-    validation = FLIRIRValDataset(str(root), split="validation")
+
+    source_stems, target_stems = disjoint_train_stems(data_cfg)
+    rgb = _make_rgb_dataset(data_cfg, split="train", stems=source_stems)
+    ir = _make_ir_train_dataset(data_cfg, split="train", stems=target_stems)
+    validation = _make_ir_val_dataset(data_cfg, split="validation")
     if len(rgb) < batch_size or len(ir) < batch_size or not len(validation):
         raise ValueError(
             f"Dataset too small/empty for drop_last training: "
             f"RGB={len(rgb)}, IR={len(ir)}, IR val={len(validation)}, batch={batch_size}"
         )
-    missing = [
-        str(root / "Annotations" / f"{stem}.xml")
-        for stem in rgb.stems
-        if not (root / "Annotations" / f"{stem}.xml").is_file()
-    ]
+    if data_cfg.dataset == "flir":
+        missing = [
+            str(root / "Annotations" / f"{stem}.xml")
+            for stem in rgb.stems
+            if not (root / "Annotations" / f"{stem}.xml").is_file()
+        ]
+    else:
+        missing = [
+            stem
+            for stem in rgb.stems
+            if rgb.annotation_paths.get(stem) is None
+            or not rgb.annotation_paths[stem].is_file()
+        ]
     if missing:
         raise FileNotFoundError(f"Missing RGB source annotation(s), first: {missing[:5]}")
     return {"rgb_train": len(rgb), "ir_train": len(ir), "ir_validation": len(validation)}
@@ -201,7 +308,16 @@ def preflight(args, manifest=None):
         )
     box = torch.tensor([[0.0, 0.0, 8.0, 8.0]], device=device)
     nms(box, torch.ones(1, device=device), 0.5)
-    counts = validate_dataset(args.data_root, args.batch_size)
+    counts = validate_dataset(
+        args.data_root,
+        args.batch_size,
+        dataset=config.data.dataset,
+        annotation_root=config.data.annotation_root,
+        split_dir=config.data.split_dir,
+        kaist_eval_nonempty_only=config.data.kaist_eval_nonempty_only,
+        kaist_include_cyclist=config.data.kaist_include_cyclist,
+        kaist_ignore_heavy_occlusion=config.data.kaist_ignore_heavy_occlusion,
+    )
 
     if config.workflow == "gan_bridge":
         if not is_valid_gan_checkpoint_path(config.gan_bridge.checkpoint):
@@ -293,16 +409,15 @@ def preflight(args, manifest=None):
 
 def save_bridge_preview(args, *, count=2):
     """Preview disjoint source-train views; restore torch CPU RNG afterwards."""
-    from data.dataloaders import _disjoint_train_stems
-    from data.datasets import FLIRRGBDataset
+    from data.dataloaders import _make_rgb_dataset, disjoint_train_stems
     from example_flir import build_training_config
     from randommono_clahe_bezier import RandomMonoCLAHEBezier
     from saga import SoftSAGA
     from training.gan_bridge import load_gan_translator
 
     config = build_training_config(args)
-    source_stems, _ = _disjoint_train_stems(args.data_root)
-    dataset = FLIRRGBDataset(args.data_root, split="train", stems=source_stems)
+    source_stems, _ = disjoint_train_stems(config.data)
+    dataset = _make_rgb_dataset(config.data, split="train", stems=source_stems)
     items = [dataset[i] for i in range(min(count, len(dataset)))]
 
     state = torch.random.get_rng_state()
