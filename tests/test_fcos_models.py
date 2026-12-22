@@ -13,11 +13,12 @@ from models.fcos_models import (
     build_fcos_trio,
 )
 from models.fcos_adapter import ClassificationInitMode
-from torchvision.models import VGG16_Weights, vgg16
+from torchvision.models import VGG16_BN_Weights, VGG16_Weights, vgg16, vgg16_bn
 from torchvision.models.detection import (
     FCOS_ResNet50_FPN_Weights,
     fcos_resnet50_fpn,
 )
+from torchvision.ops.misc import FrozenBatchNorm2d
 
 
 def build_config(
@@ -213,6 +214,14 @@ class FactoryTests(unittest.TestCase):
         self.assertIsNone(calls["weights"])
         self.assertEqual(calls["weights_backbone"], VGG16_Weights.IMAGENET1K_V1)
 
+        vgg_bn_cfg = TrainingConfig(
+            model=FCOSModelConfig(backbone="vgg16_bn", weights="DEFAULT", min_sizes=(64,), max_size=128),
+            device="cpu",
+        )
+        build_fcos_model(vgg_bn_cfg, detector_builder=capture_builder)
+        self.assertIsNone(calls["weights"])
+        self.assertEqual(calls["weights_backbone"], VGG16_BN_Weights.IMAGENET1K_V1)
+
         res_cfg = TrainingConfig(
             model=FCOSModelConfig(backbone="resnet50", weights="DEFAULT", min_sizes=(64,), max_size=128),
             device="cpu",
@@ -271,6 +280,76 @@ class FactoryTests(unittest.TestCase):
         self.assertFalse(body["7"].weight.requires_grad)
         self.assertTrue(body["10"].weight.requires_grad)
         self.assertTrue(body["28"].weight.requires_grad)
+
+    def test_vgg16_bn_fpn_detector_freezes_bn_matches_eval_and_loads_in_evaluator(self):
+        cfg = TrainingConfig(
+            model=FCOSModelConfig(
+                backbone="vgg16_bn",
+                weights=None,
+                pretrained_backbone=False,
+                min_sizes=(64,),
+                max_size=128,
+            ),
+            device="cpu",
+        )
+        wrapper = build_fcos_model(cfg)
+        wrapper.train()
+        images = [torch.rand(3, 64, 64)]
+        targets = [{"boxes": torch.tensor([[8.0, 8.0, 40.0, 40.0]]), "labels": torch.tensor([0])}]
+        output = wrapper.raw(images, targets, sample_ids=("s0",), resize_short_edge=64)
+        self.assertEqual(output.context.num_anchors_per_level, (64, 16, 4, 1, 1))
+        self.assertEqual([f.shape for f in output.context.features], [
+            torch.Size([1, 256, 8, 8]),
+            torch.Size([1, 256, 4, 4]),
+            torch.Size([1, 256, 2, 2]),
+        ])
+        sup = wrapper.supervised_from_output(output, targets)
+        self.assertTrue(all(torch.isfinite(loss) for loss in sup.losses.values()))
+        sum(sup.losses.values()).backward()
+        self.assertEqual(
+            wrapper.adapter.detector.backbone.body.return_layers,
+            {"32": "0", "42": "1", "43": "2"},
+        )
+
+        # Verify pretrained vgg16_bn replaces all BatchNorm2d with FrozenBatchNorm2d
+        # preserving exact eval-mode output and freezing stages 1..2.
+        torch.manual_seed(0)
+        ref_vgg = vgg16_bn(weights=None)
+        with torch.no_grad():
+            for module in ref_vgg.features:
+                if isinstance(module, torch.nn.BatchNorm2d):
+                    module.weight.uniform_(0.5, 1.5)
+                    module.bias.uniform_(-0.2, 0.2)
+                    module.running_mean.uniform_(-0.5, 0.5)
+                    module.running_var.uniform_(0.5, 2.0)
+        ref_copy = copy.deepcopy(ref_vgg).eval()
+        with mock.patch("models.fcos_models.vgg16_bn", return_value=ref_vgg):
+            detector = fcos_models.fcos_vgg16_bn_fpn(
+                weights_backbone=VGG16_BN_Weights.IMAGENET1K_V1,
+                trainable_backbone_layers=3,
+                min_size=64,
+                max_size=128,
+            )
+        body = detector.backbone.body
+        frozen_bns = [m for m in body.values() if isinstance(m, FrozenBatchNorm2d)]
+        self.assertEqual(len(frozen_bns), 13)
+        self.assertFalse(any(isinstance(m, torch.nn.BatchNorm2d) for m in body.values()))
+        self.assertFalse(body["0"].weight.requires_grad)
+        self.assertFalse(body["10"].weight.requires_grad)
+        self.assertTrue(body["14"].weight.requires_grad)
+        self.assertTrue(body["40"].weight.requires_grad)
+
+        sample = torch.randn(1, 3, 64, 64)
+        detector.train()
+        with torch.no_grad():
+            frozen_out = body(sample)["2"]
+            ref_out = ref_copy.features(sample)
+        torch.testing.assert_close(frozen_out, ref_out, atol=1e-5, rtol=1e-5)
+
+        # Verify checkpoint saved from pretrained (FrozenBN) loads strictly into eval model (weights=None).
+        trained_wrapper = build_fcos_model(cfg, base_detector=detector)
+        eval_wrapper = build_fcos_model(cfg)
+        eval_wrapper.load_state_dict(trained_wrapper.state_dict())
 
 if __name__ == '__main__':
     unittest.main()

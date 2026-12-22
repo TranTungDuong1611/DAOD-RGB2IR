@@ -105,6 +105,7 @@ class TrainingConfig:
     pseudo_label_eval: PseudoLabelEvalConfig = field(default_factory=PseudoLabelEvalConfig)
 
     total_iters: int = 16000
+    grad_accum_steps: int = 1
     grad_clip: float = 10.0
     device: str = "cuda"
     log_interval: int = 50
@@ -121,6 +122,12 @@ class TrainingConfig:
         if self.total_iters <= 0:
             raise ValueError("total_iters must be positive")
         self.curriculum = self.curriculum.resolved(self.total_iters)
+        if (
+            isinstance(self.grad_accum_steps, bool)
+            or not isinstance(self.grad_accum_steps, int)
+            or self.grad_accum_steps <= 0
+        ):
+            raise ValueError("grad_accum_steps must be a positive integer")
         if self.grad_clip < 0 or min(self.log_interval, self.eval_period, self.checkpoint_period) <= 0:
             raise ValueError("training intervals and grad_clip are invalid")
         if self.workflow not in {"curriculum", "rgb_baseline", "gan_bridge"}:
@@ -130,9 +137,10 @@ class TrainingConfig:
         if self.intermediate_domain not in {"randommono_clahe_bezier", "saga"}:
             raise ValueError("intermediate_domain must be 'randommono_clahe_bezier' or 'saga'")
         if self.optimizer.base_lr is None:
+            effective_batch_size = self.loader.train.batch_size * self.grad_accum_steps
             self.optimizer.base_lr = (
                 self.optimizer.reference_lr
-                * self.loader.train.batch_size
+                * effective_batch_size
                 / self.optimizer.reference_batch_size
             )
         warmup_end = self.curriculum.phase1_end

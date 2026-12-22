@@ -6,7 +6,7 @@ from typing import Optional, Tuple
 from .types import ClassificationInitMode
 
 
-SUPPORTED_BACKBONES = ("resnet50", "vgg16")
+SUPPORTED_BACKBONES = ("resnet50", "vgg16", "vgg16_bn")
 
 
 @dataclass
@@ -14,7 +14,7 @@ class FCOSModelConfig:
     """Effective Torchvision FCOS model settings."""
     num_classes: int = 3
     class_names: Tuple[str, ...] = ("person", "car", "bicycle")
-    backbone: str = "vgg16"
+    backbone: str = "vgg16_bn"
     weights: Optional[str] = "DEFAULT"
     classification_init_mode: ClassificationInitMode = ClassificationInitMode.COCO_TOWER
     pretrained_backbone: Optional[bool] = None

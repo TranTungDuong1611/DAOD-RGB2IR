@@ -5,7 +5,13 @@ from typing import Callable, Optional, Tuple
 
 import torch
 from torch import nn
-from torchvision.models import ResNet50_Weights, VGG16_Weights, vgg16
+from torchvision.models import (
+    ResNet50_Weights,
+    VGG16_BN_Weights,
+    VGG16_Weights,
+    vgg16,
+    vgg16_bn,
+)
 from torchvision.models.detection import (
     FCOS,
     FCOS_ResNet50_FPN_Weights,
@@ -15,6 +21,7 @@ from torchvision.models.detection.backbone_utils import (
     BackboneWithFPN,
     _validate_trainable_layers,
 )
+from torchvision.ops import misc as misc_nn_ops
 from torchvision.ops.feature_pyramid_network import LastLevelP6P7
 
 from config import EMAConfig, FCOSModelConfig, TrainingConfig
@@ -28,6 +35,7 @@ from .fcos_adapter import (
 
 
 _VGG16_STAGE_STARTS = (0, 5, 10, 17, 24)
+_VGG16_BN_STAGE_STARTS = (0, 7, 14, 24, 34)
 
 
 def _resolve_fcos_weights(value):
@@ -60,6 +68,39 @@ def _resolve_vgg16_weights(value):
     raise ValueError(
         "VGG16 weights must be None, 'DEFAULT', 'IMAGENET1K_V1', or VGG16_Weights"
     )
+
+
+def _resolve_vgg16_bn_weights(value):
+    if value is None:
+        return None
+    if isinstance(value, VGG16_BN_Weights):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().upper()
+        if normalized in {"DEFAULT", "IMAGENET1K_V1"}:
+            return VGG16_BN_Weights.IMAGENET1K_V1
+        if normalized in {"NONE", ""}:
+            return None
+    raise ValueError(
+        "VGG16-BN weights must be None, 'DEFAULT', 'IMAGENET1K_V1', or VGG16_BN_Weights"
+    )
+
+
+def _replace_bn_with_frozen_bn(features: nn.Sequential) -> None:
+    """Convert pretrained BatchNorm2d layers to FrozenBatchNorm2d (matching ResNet50 FCOS)."""
+    for index, layer in enumerate(features):
+        if isinstance(layer, nn.BatchNorm2d):
+            frozen = misc_nn_ops.FrozenBatchNorm2d(layer.num_features, eps=layer.eps)
+            with torch.no_grad():
+                if layer.weight is not None:
+                    frozen.weight.copy_(layer.weight)
+                if layer.bias is not None:
+                    frozen.bias.copy_(layer.bias)
+                if layer.running_mean is not None:
+                    frozen.running_mean.copy_(layer.running_mean)
+                if layer.running_var is not None:
+                    frozen.running_var.copy_(layer.running_var)
+            features[index] = frozen
 
 
 def fcos_vgg16_fpn(
@@ -99,6 +140,45 @@ def fcos_vgg16_fpn(
     return FCOS(backbone, num_classes=num_classes, **kwargs)
 
 
+def fcos_vgg16_bn_fpn(
+    *,
+    weights=None,
+    weights_backbone=None,
+    num_classes: int = 91,
+    trainable_backbone_layers: Optional[int] = None,
+    **kwargs,
+) -> FCOS:
+    """Build Torchvision FCOS with an ImageNet-pretrained VGG16-BN-FPN (P3-P7) backbone."""
+    if weights is not None:
+        raise ValueError("fcos_vgg16_bn_fpn has no COCO detector weights; use weights_backbone")
+    weights_backbone = VGG16_BN_Weights.verify(weights_backbone)
+    is_trained = weights_backbone is not None
+    trainable_backbone_layers = _validate_trainable_layers(
+        is_trained, trainable_backbone_layers, 5, 3
+    )
+
+    features = vgg16_bn(weights=weights_backbone).features
+    if is_trained:
+        _replace_bn_with_frozen_bn(features)
+    freeze_before = (
+        len(features)
+        if trainable_backbone_layers == 0
+        else _VGG16_BN_STAGE_STARTS[5 - trainable_backbone_layers]
+    )
+    for layer in features[:freeze_before]:
+        for parameter in layer.parameters():
+            parameter.requires_grad_(False)
+
+    backbone = BackboneWithFPN(
+        features,
+        return_layers={"32": "0", "42": "1", "43": "2"},
+        in_channels_list=[512, 512, 512],
+        out_channels=256,
+        extra_blocks=LastLevelP6P7(256, 256),
+    )
+    return FCOS(backbone, num_classes=num_classes, **kwargs)
+
+
 def _make_base_detector(
     config: TrainingConfig,
     detector_builder: Optional[Callable[..., nn.Module]] = None,
@@ -108,6 +188,15 @@ def _make_base_detector(
         builder = detector_builder or fcos_vgg16_fpn
         weights = None
         weights_backbone = _resolve_vgg16_weights(
+            model_config.weights
+            if model_config.weights is not None
+            else ("DEFAULT" if model_config.pretrained_backbone else None)
+        )
+        base_num_classes = 91
+    elif model_config.backbone == "vgg16_bn":
+        builder = detector_builder or fcos_vgg16_bn_fpn
+        weights = None
+        weights_backbone = _resolve_vgg16_bn_weights(
             model_config.weights
             if model_config.weights is not None
             else ("DEFAULT" if model_config.pretrained_backbone else None)
@@ -288,6 +377,7 @@ def ema_update(
 __all__ = [
     "ClassificationInitMode",
     "fcos_vgg16_fpn",
+    "fcos_vgg16_bn_fpn",
     "build_fcos_model",
     "build_fcos_trio",
     "initialize_teachers",

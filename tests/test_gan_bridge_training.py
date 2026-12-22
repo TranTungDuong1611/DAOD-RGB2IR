@@ -731,6 +731,56 @@ class BridgeTrainingTests(unittest.TestCase):
                     self.assertEqual(logs["teacher_names"], "ir")
                     self.assertNotIn("loss_kd_cls_rgb_priv", logs)
 
+    def test_grad_accum_steps_scales_lr_and_accumulates_micro_batches(self):
+        from example_flir import build_training_config, parse_args
+
+        for bad in (0, -2, True, 1.5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                configs.TrainingConfig(grad_accum_steps=bad)
+
+        argv = [
+            "--data_root", "synthetic", "--workflow", "gan_bridge", "--gan-weights", "G_A.pth",
+            "--batch_size", "4", "--grad-accum-steps", "4",
+        ]
+        cli_cfg = build_training_config(parse_args(argv))
+        self.assertEqual(cli_cfg.grad_accum_steps, 4)
+        self.assertAlmostEqual(cli_cfg.optimizer.base_lr, 0.016, places=6)
+
+        # Verify micro-batch gradient averaging, single optimizer/LR/EMA step, and single global_step increment.
+        cfg_single = bridge_config(total_iters=20, grad_accum_steps=1, ema=configs.EMAConfig(alpha=0.5, start_steps=2))
+        cfg_accum = bridge_config(total_iters=20, grad_accum_steps=3, ema=configs.EMAConfig(alpha=0.5, start_steps=2))
+        trainer_single = make_trainer(cfg_single)
+        trainer_accum = make_trainer(cfg_accum)
+        trainer_accum.lr_scheduler = StatefulLRScheduler()
+        trainer_accum.global_step = 4
+        trainer_accum.initialized_teachers = {"rgb", "ir"}
+        for step in range(4):
+            trainer_accum.scheduler.get_next_domain(step)
+            trainer_single.scheduler.get_next_domain(step)
+        trainer_single.global_step = 4
+        trainer_single.initialized_teachers = {"rgb", "ir"}
+
+        with (
+            mock.patch.object(trainer_accum.student, "raw", wraps=trainer_accum.student.raw) as spy_raw,
+            mock.patch.object(trainer_accum.optimizer, "step", wraps=trainer_accum.optimizer.step) as spy_opt,
+        ):
+            logs_accum = trainer_accum.train_one_iteration()
+        logs_single = trainer_single.train_one_iteration()
+
+        self.assertEqual(spy_raw.call_count, 3)
+        self.assertEqual(spy_opt.call_count, 1)
+        self.assertEqual(trainer_accum.global_step, 5)
+        self.assertEqual(trainer_accum.lr_scheduler.steps, 1)
+        self.assertEqual(sum(trainer_accum.ema_updates.values()), 1)
+        # Stub batches produce identical per-microbatch loss -> mean gradient & weight update match exactly.
+        self.assertAlmostEqual(logs_accum["total_loss"], logs_single["total_loss"], places=5)
+        torch.testing.assert_close(
+            trainer_accum.student.adapter.weight,
+            trainer_single.student.adapter.weight,
+            atol=1e-5,
+            rtol=1e-5,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

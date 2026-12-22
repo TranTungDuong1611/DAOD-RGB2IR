@@ -152,6 +152,7 @@ def build_training_config(args) -> TrainingConfig:
         ),
         # Run lifecycle, output, workflow, and monitoring cadence settings.
         total_iters=total_iters,
+        grad_accum_steps=args.grad_accum_steps,
         output_dir=args.output_dir,
         device=args.device,
         workflow=args.workflow,
@@ -177,7 +178,7 @@ def main(args) -> None:
     logger.info("Training log -> %s", log_path)
     device = torch.device(config.device)
     logger.info(
-        "FLIR D3T: workflow=%s teacher_mode=%s backbone=%s mode=%s weights=%s device=%s total_iters=%d",
+        "FLIR D3T: workflow=%s teacher_mode=%s backbone=%s mode=%s weights=%s device=%s total_iters=%d grad_accum=%d eff_batch=%d",
         config.workflow,
         config.teacher_mode,
         config.model.backbone,
@@ -185,6 +186,8 @@ def main(args) -> None:
         config.model.weights or "none",
         device,
         config.total_iters,
+        config.grad_accum_steps,
+        config.loader.train.batch_size * config.grad_accum_steps,
     )
     logger.info(
         "Intermediate domain: %s (%s)",
@@ -287,6 +290,12 @@ def parse_args(argv=None):
         "--phase3-end", "--phase3_end", dest="phase3_end", type=int, default=None
     )
     parser.add_argument("--batch_size", type=int, default=defaults.loader.train.batch_size)
+    parser.add_argument(
+        "--grad-accum-steps",
+        type=int,
+        default=defaults.grad_accum_steps,
+        help="Micro-batches accumulated per optimizer step (effective batch = batch_size * grad_accum_steps)",
+    )
     parser.add_argument("--eval_batch_size", type=int, default=defaults.loader.eval.batch_size)
     parser.add_argument("--workers", type=int, default=defaults.loader.train.num_workers)
     parser.add_argument(
@@ -326,14 +335,14 @@ def parse_args(argv=None):
         "--backbone",
         choices=SUPPORTED_BACKBONES,
         default=defaults.model.backbone,
-        help="FCOS backbone architecture ('resnet50' or 'vgg16')",
+        help="FCOS backbone architecture ('resnet50', 'vgg16', or 'vgg16_bn')",
     )
     parser.add_argument("--trainable_backbone_layers", type=int, default=defaults.model.trainable_backbone_layers)
     parser.add_argument(
         "--weights",
         choices=("DEFAULT", "none"),
         default=defaults.model.weights,
-        help="Pretrained weights ('DEFAULT': COCO FCOS for resnet50 / ImageNet backbone for vgg16; or 'none')",
+        help="Pretrained weights ('DEFAULT': COCO FCOS for resnet50 / ImageNet backbone for vgg16 & vgg16_bn; or 'none')",
     )
     parser.add_argument(
         "--pretrained-backbone",
