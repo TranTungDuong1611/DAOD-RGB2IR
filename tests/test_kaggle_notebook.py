@@ -103,6 +103,8 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["workflow"], "gan_bridge")
         self.assertEqual(SETTINGS["backbone"], defaults.model.backbone)
         self.assertEqual(SETTINGS["backbone"], "vgg16_bn")
+        self.assertEqual(SETTINGS["bbox_reg_mode"], "exp_scale")
+        self.assertEqual(SETTINGS["strong_aug"], True)
         self.assertEqual(SETTINGS["teacher_mode"], defaults.teacher_mode)
         self.assertEqual(SETTINGS["intermediate_domain"], defaults.intermediate_domain)
         self.assertEqual(SETTINGS["clahe_clip_limit"], defaults.randommono_clahe_bezier.clahe_clip_limit)
@@ -211,6 +213,8 @@ restored_cfg = example_flir.build_training_config(train_args)
 assert restored_cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.workflow == "gan_bridge"
 assert cfg.model.backbone == "vgg16_bn"
+assert cfg.model.bbox_reg_mode == "exp_scale"
+assert cfg.aug.strong_aug is True
 assert cfg.model.weights == "DEFAULT"
 assert cfg.model.pretrained_backbone is True
 assert cfg.teacher_mode == "two_teacher"
@@ -353,6 +357,8 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "data_root": "unused",
             "output_dir": "out",
             "backbone": "resnet50",
+            "bbox_reg_mode": "relu",
+            "strong_aug": False,
             "grad_accum_steps": 4,
             "workflow": "gan_bridge",
             "gan_weights": "/kaggle/input/flsesim/flsesim_resume_latest.pth",
@@ -396,6 +402,8 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         })
         cfg = build_training_config(args)
         self.assertEqual(cfg.model.backbone, "resnet50")
+        self.assertEqual(cfg.model.bbox_reg_mode, "relu")
+        self.assertFalse(cfg.aug.strong_aug)
         self.assertEqual(cfg.grad_accum_steps, 4)
         self.assertEqual(cfg.workflow, "gan_bridge")
         self.assertEqual(cfg.gan_bridge.checkpoint, "/kaggle/input/flsesim/flsesim_resume_latest.pth")

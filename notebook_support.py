@@ -25,6 +25,7 @@ def make_training_args(settings):
         "eval_batch_size": "--eval_batch_size",
         "workers": "--workers",
         "backbone": "--backbone",
+        "bbox_reg_mode": "--bbox-reg-mode",
         "weights": "--weights",
         "device": "--device",
         "teacher_mode": "--teacher-mode",
@@ -91,6 +92,8 @@ def make_training_args(settings):
                 argv.extend(str(item) for item in value)
             else:
                 argv.append(str(value))
+    if "strong_aug" in settings and settings["strong_aug"] is not None:
+        argv.append("--strong-aug" if settings["strong_aug"] else "--no-strong-aug")
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -278,6 +281,7 @@ def preflight(args, manifest=None):
     })
     print(
         f"Training: workflow={config.workflow} backbone={config.model.backbone} "
+        f"bbox_reg={config.model.bbox_reg_mode} strong_aug={config.aug.strong_aug} "
         f"total_iters={config.total_iters} "
         f"bridge_stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
         f"batch={config.loader.train.batch_size}x{config.grad_accum_steps} "

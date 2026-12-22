@@ -161,6 +161,7 @@ def build_default_settings(project_root=None):
         "workers": 0,
         "device": defaults.device,
         "backbone": defaults.model.backbone,
+        "bbox_reg_mode": defaults.model.bbox_reg_mode,
         "weights": defaults.model.weights,
         "workflow": "gan_bridge",
         "teacher_mode": defaults.teacher_mode,
@@ -190,6 +191,7 @@ def build_default_settings(project_root=None):
         "blur_prob": defaults.aug.blur_prob,
         "brightness_prob": defaults.aug.brightness_prob,
         "contrast_prob": defaults.aug.contrast_prob,
+        "strong_aug": defaults.aug.strong_aug,
         "mic_prob": defaults.aug.mic_prob,
         "mic_patch_size": defaults.aug.mic_patch_size,
         "mic_mask_ratio": defaults.aug.mic_mask_ratio,
@@ -304,7 +306,7 @@ def build_notebook(project_root, output_path=None):
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
         Branch: `feat/privileged-rgb-kd-vgg16`.
-        - **Detector backbone:** `vgg16_bn` (ImageNet `VGG16_BN_Weights.IMAGENET1K_V1` pretrained backbone with `FrozenBatchNorm2d`, `trainable_backbone_layers=3` freezing conv1–conv2, FPN P3–P7 tapped at `conv4_3 / conv5_3 / pool5` (`{"32", "42", "43"}`, 512 ch); switchable to `vgg16` or `resnet50` via `SETTINGS["backbone"]`).
+        - **Detector backbone:** `vgg16_bn` (ImageNet `VGG16_BN_Weights.IMAGENET1K_V1` pretrained backbone with `FrozenBatchNorm2d`, `trainable_backbone_layers=3` freezing conv1–conv2, FPN P3–P7 tapped at `conv4_3 / conv5_3 / pool5` (`{"32", "42", "43"}`, 512 ch), and D3T-style per-level `Scale` + `exp()` bbox regression; switchable to `vgg16` or `resnet50` via `SETTINGS["backbone"]`).
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **16,000-step 5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`):**
           Stage 1 (`0→4,000`, 4.0k) `10:0:0:0` → Stage 2 (`4,000→7,000`, 3.0k) `5:3:2:0` → Stage 3 (`7,000→10,000`, 3.0k) `3:3:3:1` → Stage 4 (`10,000→13,500`, 3.5k) `2:2:4:2` → Stage 5 (`13,500→16,000`, 2.5k) `2:1:3:4` (Phase 1 = 4.0k, Phase 2 = 3.0k, Phase 3 = 6.5k, Phase 4 = 2.5k; `ema_start = 2000`, `min_lr_ratio = 0.1`).
@@ -315,7 +317,7 @@ def build_notebook(project_root, output_path=None):
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
           canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
-        - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
+        - **Student augmentation:** D3T-style `StrongAug` (`ColorJitter(0.4,0.4,0.4,0.1, p=0.8) + RandomGrayscale(p=0.2) + GaussianBlur([0.1,2.0], p=0.5) + 3× RandomErasing`) on `rgb`/`intermediate`/`ir_gan`, plus photometric `StrongAug` + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
         - **Training from scratch (`resume=None`), 16,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
