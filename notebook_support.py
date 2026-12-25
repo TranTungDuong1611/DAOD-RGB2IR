@@ -69,9 +69,12 @@ def make_training_args(settings):
         "max_size": "--max_size",
         "center_sampling_radius": "--center_sampling_radius",
         "sup_box_loss_type": "--sup-box-loss-type",
+        "kd_denominator_mode": "--kd-denominator-mode",
         "kd_class_balance_share": "--kd-class-balance-share",
         "kd_class_min_hm_scales": "--kd-class-min-hm-scales",
         "dynamic_kd_ir_real_max_delta": "--dynamic-kd-ir-real-max-delta",
+        "dynamic_kd_ir_real_min_total_weight": "--dynamic-kd-ir-real-min-total-weight",
+        "dynamic_kd_ir_real_attenuation_temperature": "--dynamic-kd-ir-real-attenuation-temperature",
         "dynamic_kd_artifact_max_delta": "--dynamic-kd-artifact-max-delta",
         "dynamic_kd_temperature": "--dynamic-kd-temperature",
         "dynamic_kd_ema_momentum": "--dynamic-kd-ema-momentum",
@@ -284,7 +287,10 @@ def preflight(args, manifest=None):
         f"grid={config.loss.color_consistency_grid_size}, "
         f"metric={config.loss.color_consistency_metric}) "
         f"dynamic_kd=(enabled={config.distill.dynamic_kd_enabled}, "
+        f"denom={config.distill.kd_denominator_mode}, "
         f"ir_delta={config.distill.dynamic_kd_ir_real_max_delta:g}, "
+        f"ir_min_total={config.distill.dynamic_kd_ir_real_min_total_weight:g}, "
+        f"ir_att_temp={config.distill.dynamic_kd_ir_real_attenuation_temperature:g}, "
         f"art_delta={config.distill.dynamic_kd_artifact_max_delta:g}, "
         f"temp={config.distill.dynamic_kd_temperature:g}, "
         f"ema={config.distill.dynamic_kd_ema_momentum:g}, "

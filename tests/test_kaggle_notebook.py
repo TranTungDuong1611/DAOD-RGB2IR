@@ -140,12 +140,21 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["eval_model_key"], "all")
         self.assertEqual(SETTINGS["center_sampling_radius"], defaults.model.center_sampling_radius)
         self.assertEqual(SETTINGS["sup_box_loss_type"], defaults.loss.sup_box_loss_type)
+        self.assertEqual(SETTINGS["kd_denominator_mode"], defaults.distill.kd_denominator_mode)
         self.assertEqual(SETTINGS["kd_class_balance_share"], defaults.distill.class_balance_min_share)
         self.assertEqual(SETTINGS["kd_class_min_hm_scales"], defaults.distill.class_min_hm_scales)
         self.assertEqual(SETTINGS["dynamic_kd_enabled"], defaults.distill.dynamic_kd_enabled)
         self.assertEqual(
             SETTINGS["dynamic_kd_ir_real_max_delta"],
             defaults.distill.dynamic_kd_ir_real_max_delta,
+        )
+        self.assertEqual(
+            SETTINGS["dynamic_kd_ir_real_min_total_weight"],
+            defaults.distill.dynamic_kd_ir_real_min_total_weight,
+        )
+        self.assertEqual(
+            SETTINGS["dynamic_kd_ir_real_attenuation_temperature"],
+            defaults.distill.dynamic_kd_ir_real_attenuation_temperature,
         )
         self.assertEqual(
             SETTINGS["dynamic_kd_artifact_max_delta"],
@@ -227,9 +236,9 @@ assert cfg.gan_bridge.checkpoint == "/kaggle/input/datasets/phamduccuong05/flses
 assert cfg.gan_bridge.saga_student_alphas == (1.0, 0.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teacher_alphas == (1.0, 1.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
-assert cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.4, 0.3)
-assert cfg.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.3, 0.2)
-assert cfg.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.3, 0.2, 0.1)
+assert cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.45, 0.4)
+assert cfg.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.35, 0.3)
+assert cfg.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.35, 0.3, 0.25)
 assert ns["SETTINGS"]["eval_model_key"] == "all"
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
 assert cfg.loss.color_consistency_weight == 0.5
@@ -243,8 +252,11 @@ assert cfg.model.center_sampling_radius == 1.5
 assert cfg.loss.sup_box_loss_type == "giou"
 assert cfg.distill.class_balance_min_share == 0.15
 assert cfg.distill.class_min_hm_scales == (0.9, 1.0, 0.75)
+assert cfg.distill.kd_denominator_mode == "reliability"
 assert cfg.distill.dynamic_kd_enabled is True
 assert cfg.distill.dynamic_kd_ir_real_max_delta == 0.15
+assert cfg.distill.dynamic_kd_ir_real_min_total_weight == 0.5
+assert cfg.distill.dynamic_kd_ir_real_attenuation_temperature == 0.15
 assert cfg.distill.dynamic_kd_artifact_max_delta == 0.10
 assert cfg.distill.dynamic_kd_temperature == 0.10
 assert cfg.distill.dynamic_kd_ema_momentum == 0.98
@@ -385,10 +397,13 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "color_consistency_metric": "l1",
             "center_sampling_radius": 2.0,
             "sup_box_loss_type": "iou",
+            "kd_denominator_mode": "hm",
             "kd_class_balance_share": 0.1,
             "kd_class_min_hm_scales": (0.95, 1.0, 0.8),
             "dynamic_kd_enabled": False,
             "dynamic_kd_ir_real_max_delta": 0.2,
+            "dynamic_kd_ir_real_min_total_weight": 0.6,
+            "dynamic_kd_ir_real_attenuation_temperature": 0.2,
             "dynamic_kd_artifact_max_delta": 0.05,
             "dynamic_kd_temperature": 0.15,
             "dynamic_kd_ema_momentum": 0.95,
@@ -432,10 +447,13 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.loss.color_consistency_metric, "l1")
         self.assertEqual(cfg.model.center_sampling_radius, 2.0)
         self.assertEqual(cfg.loss.sup_box_loss_type, "iou")
+        self.assertEqual(cfg.distill.kd_denominator_mode, "hm")
         self.assertEqual(cfg.distill.class_balance_min_share, 0.1)
         self.assertEqual(cfg.distill.class_min_hm_scales, (0.95, 1.0, 0.8))
         self.assertFalse(cfg.distill.dynamic_kd_enabled)
         self.assertEqual(cfg.distill.dynamic_kd_ir_real_max_delta, 0.2)
+        self.assertEqual(cfg.distill.dynamic_kd_ir_real_min_total_weight, 0.6)
+        self.assertEqual(cfg.distill.dynamic_kd_ir_real_attenuation_temperature, 0.2)
         self.assertEqual(cfg.distill.dynamic_kd_artifact_max_delta, 0.05)
         self.assertEqual(cfg.distill.dynamic_kd_temperature, 0.15)
         self.assertEqual(cfg.distill.dynamic_kd_ema_momentum, 0.95)

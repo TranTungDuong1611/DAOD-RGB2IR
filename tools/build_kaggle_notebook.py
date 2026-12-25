@@ -182,10 +182,13 @@ def build_default_settings(project_root=None):
         "bridge_ir_gan_privileged_rgb_weights": defaults.gan_bridge.ir_gan_privileged_rgb_weights,
         "center_sampling_radius": defaults.model.center_sampling_radius,
         "sup_box_loss_type": defaults.loss.sup_box_loss_type,
+        "kd_denominator_mode": defaults.distill.kd_denominator_mode,
         "kd_class_balance_share": defaults.distill.class_balance_min_share,
         "kd_class_min_hm_scales": defaults.distill.class_min_hm_scales,
         "dynamic_kd_enabled": defaults.distill.dynamic_kd_enabled,
         "dynamic_kd_ir_real_max_delta": defaults.distill.dynamic_kd_ir_real_max_delta,
+        "dynamic_kd_ir_real_min_total_weight": defaults.distill.dynamic_kd_ir_real_min_total_weight,
+        "dynamic_kd_ir_real_attenuation_temperature": defaults.distill.dynamic_kd_ir_real_attenuation_temperature,
         "dynamic_kd_artifact_max_delta": defaults.distill.dynamic_kd_artifact_max_delta,
         "dynamic_kd_temperature": defaults.distill.dynamic_kd_temperature,
         "dynamic_kd_ema_momentum": defaults.distill.dynamic_kd_ema_momentum,
@@ -313,11 +316,11 @@ def build_notebook(project_root, output_path=None):
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 11,000 iters, stage ends `1500 / 3500 / 6000 / 9000 / 11000`):**
           Stage 1 `10:0:0:0` (1.5k) → Stage 2 `5:3:2:0` (2k) → Stage 3 `3:3:3:1` (2.5k) → Stage 4 `2:2:4:2` (3k) → Stage 5 `2:1:3:4` (2k).
         - **Dynamic Reliability-Guided Dual-Teacher Distillation (`DRG-KD`, 0 extra forward passes, 0 extra trainable params, 0 inference overhead):**
-          - *Branch A (`ir_real`, Stages 3–5):* scores each teacher per image via mean `sqrt(HM * (1 - H_norm(p)))` over its selected anchors, removes calibration bias with per-teacher EMA baselines, and shifts `w_rgb` within `±0.15` (`tau=0.10`, `[0.05, 0.95]`) around the stage prior `(0.5, 0.4, 0.3)`.
+          - *Branch A (`ir_real`, Stages 3–5):* scores each teacher per image via mean `sqrt(HM * (1 - H_norm(p)))` over its selected anchors, removes calibration bias with per-teacher EMA baselines, shifts `w_rgb` within `±0.15` (`tau=0.10`, `[0.05, 0.95]`) around the stage prior `(0.50, 0.45, 0.40)`, and applies a one-sided joint-unreliability total-KD gate `g_b ∈ [0.50, 1.0]` (`tau_g=0.15`) only when both teachers fall below their EMA baselines.
           - *Branch B (`ir_gan` Stages 2–5, `intermediate` Stages 3–5):* measures pre-NMS class + box IoU agreement at `T_rgb(pure RGB)`'s selected anchors against `T_ir(translated)` and shifts `w_rgb_priv` within `±0.10` around the per-domain EMA fidelity baseline (`w_ir = 1 - w_rgb_priv`).
-          - *Safe integration:* multiplies per-image weights into the KD loss numerator only, preserving anchor selection, `selected_hm.sum()` denominator, un-averaged boxes, and rare-class `bicycle` protection.
-        - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
-        - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage prior weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
+          - *Safe integration:* multiplies per-image weights into the KD loss numerator only, uses matched `reliability[selected].sum()` denominator (`kd_denominator_mode="reliability"`, switchable back to legacy `"hm"`), preserves anchor selection, un-averaged boxes, and rare-class `bicycle` protection.
+        - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.40, 0.35, 0.30)`) and `ir_gan` Stages 2–5 (`w = (0, 0.40, 0.35, 0.30, 0.25)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
+        - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage prior weights `T_rgb = (0, 0, 0.50, 0.45, 0.40)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
         - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
@@ -354,10 +357,11 @@ def build_notebook(project_root, output_path=None):
         (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
         Kaggle checkpoint directories). `workers=0` is required for in-memory embedded
         modules. `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`); you can
-        raise `batch_size` to `8` on 24GB+ GPUs. Set `dynamic_kd_enabled=False` to
-        revert to exact static `feat/privileged-rgb-kd` weights, or set
-        `dynamic_kd_artifact_max_delta=0.0` / `dynamic_kd_ir_real_max_delta=0.0` to
-        ablate Branch A and Branch B independently. `eval_model_key="all"`
+        raise `batch_size` to `8` on 24GB+ GPUs. Set `dynamic_kd_enabled=False` and
+        `kd_denominator_mode="hm"` to revert to exact static `feat/privileged-rgb-kd`
+        behavior, or toggle `dynamic_kd_ir_real_min_total_weight=1.0`,
+        `dynamic_kd_artifact_max_delta=0.0`, and `dynamic_kd_ir_real_max_delta=0.0`
+        independently for ablations. `eval_model_key="all"`
         evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training.
         Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
