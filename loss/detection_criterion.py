@@ -589,10 +589,13 @@ class DetectionLossCriterion(DetectorCriterion):
             selected, hm = _select_distillation_rows(teacher_prob, teacher_quality_prob, settings)
             selected_hm = hm[selected]
             hm_sum = float(selected_hm.sum().item())
-            denominator = selected_hm.sum().clamp_min(1.0)
             reliability = torch.exp(
                 -(1.0 - hm) / settings.uncertainty_alpha
             ).detach()
+            if settings.denominator_mode == "reliability":
+                denominator = reliability[selected].sum().clamp_min(1.0)
+            else:
+                denominator = selected_hm.sum().clamp_min(1.0)
 
         if selected.any():
             eff_reliability = reliability[selected]

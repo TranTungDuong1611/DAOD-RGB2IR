@@ -63,9 +63,9 @@ class GANBridgeConfig:
     saga_student_alphas: Tuple[float, ...] = (1.0, 0.0, 0.0, 0.0, 0.0)
     saga_teacher_alphas: Tuple[float, ...] = (1.0, 1.0, 0.0, 0.0, 0.0)
     saga_teachers: Tuple[str, ...] = ("none", "rgb", "ir", "ir", "ir")
-    ir_real_rgb_teacher_weights: Tuple[float, ...] = (0.0, 0.0, 0.5, 0.4, 0.3)
-    inter_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.0, 0.4, 0.3, 0.2)
-    ir_gan_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.4, 0.3, 0.2, 0.1)
+    ir_real_rgb_teacher_weights: Tuple[float, ...] = (0.0, 0.0, 0.5, 0.45, 0.4)
+    inter_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.0, 0.4, 0.35, 0.3)
+    ir_gan_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.4, 0.35, 0.3, 0.25)
 
     def __post_init__(self):
         if (not isinstance(self.source_sup_weight, Real)

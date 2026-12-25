@@ -32,6 +32,7 @@ class DistillationSettings:
     uncertainty_alpha: float = DistillConfig.un_regular_alpha
     class_balance_min_share: float = 0.0
     class_min_hm_scales: Optional[Tuple[float, ...]] = None
+    denominator_mode: str = "hm"
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.top_ratio) or not 0.0 < self.top_ratio <= 1.0:
@@ -64,6 +65,8 @@ class DistillationSettings:
             if self.class_balance_min_share * len(scales) > 1.0 + 1e-9:
                 raise ValueError("class_balance_min_share * num_classes must not exceed 1.0")
             object.__setattr__(self, "class_min_hm_scales", tuple(float(s) for s in scales))
+        if self.denominator_mode not in {"hm", "reliability"}:
+            raise ValueError("denominator_mode must be 'hm' or 'reliability'")
 
 
 @dataclass(frozen=True)

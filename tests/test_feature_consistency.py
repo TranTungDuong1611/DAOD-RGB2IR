@@ -422,7 +422,7 @@ def test_stage2_intermediate_reuses_single_rgb_teacher_forward_for_kd_and_featur
 
 
 def test_stage2_and_stage3_ir_gan_aligns_student_to_frozen_rgb_teacher_and_updates_ir_ema():
-    for stage_idx, expected_priv_w in ((1, 0.4), (2, 0.3)):
+    for stage_idx, expected_priv_w in ((1, 0.4), (2, 0.35)):
         torch.manual_seed(13 + stage_idx)
         trainer, rgb_images, _ = _make_real_fcos_bridge_trainer("ir_gan", stage_idx=stage_idx)
         with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:

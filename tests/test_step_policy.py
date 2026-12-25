@@ -259,7 +259,7 @@ def test_bridge_explicit_ema_start_at_warmup_end_initializes_both_from_student()
 
 def test_bridge_ir_real_dual_teacher_weights_thresholds_disable_and_single_teacher_fallback():
     ratios = ((1, 0, 0, 0),) + ((0, 0, 0, 1),) * 4
-    # Default convex weights across Stages 3, 4, 5: (0.5/0.5), (0.6/0.4), (0.7/0.3).
+    # Default convex weights across Stages 3, 4, 5: (0.5/0.5), (0.55/0.45), (0.6/0.4).
     config = TrainingConfig(
         workflow="gan_bridge",
         total_iters=10,
@@ -270,8 +270,8 @@ def test_bridge_ir_real_dual_teacher_weights_thresholds_disable_and_single_teach
     )
     expected_by_stage = {
         2: ((0.5, 0.5), (0.015, 0.35)),
-        3: ((0.6, 0.4), (0.015, 0.35)),
-        4: ((0.7, 0.3), (0.030, 0.25)),
+        3: ((0.55, 0.45), (0.015, 0.35)),
+        4: ((0.6, 0.4), (0.030, 0.25)),
     }
     for stage, (expected_weights, expected_ir_thresh) in expected_by_stage.items():
         scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
@@ -356,8 +356,8 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
     expected_rgb_thresh = {1: (0.020, 0.35), 2: (0.040, 0.25), 3: (0.040, 0.25), 4: (0.060, 0.20)}
     expected_ir_thresh = {1: (0.005, 0.50), 2: (0.015, 0.35), 3: (0.015, 0.35), 4: (0.030, 0.25)}
     for domain, expected_weights in (
-        ("saga", {2: 0.4, 3: 0.3, 4: 0.2}),
-        ("ir_gan", {1: 0.4, 2: 0.3, 3: 0.2, 4: 0.1}),
+        ("saga", {2: 0.4, 3: 0.35, 4: 0.3}),
+        ("ir_gan", {1: 0.4, 2: 0.35, 3: 0.3, 4: 0.25}),
     ):
         row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
         cfg = TrainingConfig(
@@ -384,6 +384,8 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
             assert (rgb_priv_settings.top_ratio, rgb_priv_settings.min_hm) == expected_rgb_thresh[stage]
             assert rgb_priv_settings.class_balance_min_share == 0.15
             assert rgb_priv_settings.class_min_hm_scales == (0.9, 1.0, 0.75)
+            assert ir_settings.denominator_mode == "reliability"
+            assert rgb_priv_settings.denominator_mode == "reliability"
             assert plan.ema_target == "ir"
             meta = plan.log_metadata(did_step=True, ema_initialized=True)
             assert meta["teacher_names"] == "ir,rgb_priv"

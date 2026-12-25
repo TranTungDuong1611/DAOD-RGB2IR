@@ -80,10 +80,13 @@ def build_training_config(args) -> TrainingConfig:
             hm_alpha=args.hm_alpha,
             hm_beta=args.hm_beta,
             un_regular_alpha=args.un_regular_alpha,
+            kd_denominator_mode=args.kd_denominator_mode,
             class_balance_min_share=args.kd_class_balance_share,
             class_min_hm_scales=tuple(args.kd_class_min_hm_scales),
             dynamic_kd_enabled=args.dynamic_kd_enabled,
             dynamic_kd_ir_real_max_delta=args.dynamic_kd_ir_real_max_delta,
+            dynamic_kd_ir_real_min_total_weight=args.dynamic_kd_ir_real_min_total_weight,
+            dynamic_kd_ir_real_attenuation_temperature=args.dynamic_kd_ir_real_attenuation_temperature,
             dynamic_kd_artifact_max_delta=args.dynamic_kd_artifact_max_delta,
             dynamic_kd_temperature=args.dynamic_kd_temperature,
             dynamic_kd_ema_momentum=args.dynamic_kd_ema_momentum,
@@ -411,6 +414,12 @@ def parse_args(argv=None):
         help="Per-class multipliers on min_hm for (person, car, bicycle) KD selection",
     )
     parser.add_argument(
+        "--kd-denominator-mode",
+        choices=("hm", "reliability"),
+        default=defaults.distill.kd_denominator_mode,
+        help="KD loss denominator: 'reliability' (sum of exp(-(1-HM)/alpha)) or legacy 'hm' (sum of HM)",
+    )
+    parser.add_argument(
         "--dynamic-kd",
         dest="dynamic_kd_enabled",
         action="store_true",
@@ -426,7 +435,17 @@ def parse_args(argv=None):
     parser.add_argument(
         "--dynamic-kd-ir-real-max-delta", type=float,
         default=defaults.distill.dynamic_kd_ir_real_max_delta,
-        help="Max per-image residual shift on ir_real around base RGB teacher weight (0 disables Branch A)",
+        help="Max per-image residual shift on ir_real around base RGB teacher weight (0 disables Branch A ratio shift)",
+    )
+    parser.add_argument(
+        "--dynamic-kd-ir-real-min-total-weight", type=float,
+        default=defaults.distill.dynamic_kd_ir_real_min_total_weight,
+        help="Floor for per-image total KD attenuation on ir_real when both teachers fall below EMA (1.0 disables)",
+    )
+    parser.add_argument(
+        "--dynamic-kd-ir-real-attenuation-temperature", type=float,
+        default=defaults.distill.dynamic_kd_ir_real_attenuation_temperature,
+        help="Temperature controlling exponential total-KD attenuation on ir_real when both teachers fall below EMA",
     )
     parser.add_argument(
         "--dynamic-kd-artifact-max-delta", type=float,

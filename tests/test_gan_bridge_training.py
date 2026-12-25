@@ -514,7 +514,7 @@ class BridgeTrainingTests(unittest.TestCase):
     def test_dual_teacher_ir_real_exact_convex_loss_and_ir_only_ema(self):
         # Verify exact convex combination total_loss = (1 - w_rgb) * L_ir + w_rgb * L_rgb
         # across Stages 3, 4, 5, and confirm ONLY ir_teacher receives EMA updates.
-        for stage_idx, expected_rgb_w in ((2, 0.5), (3, 0.4), (4, 0.3)):
+        for stage_idx, expected_rgb_w in ((2, 0.5), (3, 0.45), (4, 0.4)):
             with self.subTest(stage=stage_idx + 1, rgb_w=expected_rgb_w):
                 ratios = ((1, 0, 0, 0),) + ((0, 0, 0, 1),) * 4
                 cfg = bridge_config(
@@ -631,12 +631,12 @@ class BridgeTrainingTests(unittest.TestCase):
         # rgb_priv uses RGB thresholds on pure RGB reference images, and ONLY ir_teacher receives EMA.
         cases = (
             ("saga", 2, 0.4, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("saga", 3, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("saga", 4, 0.2, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+            ("saga", 3, 0.35, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
+            ("saga", 4, 0.3, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
             ("ir_gan", 1, 0.4, 1.0, 0.7, (0.005, 0.50), (0.020, 0.35)),
-            ("ir_gan", 2, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("ir_gan", 3, 0.2, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("ir_gan", 4, 0.1, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+            ("ir_gan", 2, 0.35, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
+            ("ir_gan", 3, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
+            ("ir_gan", 4, 0.25, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
         )
         for domain, stage_idx, expected_priv_w, sup_w, distill_w, ir_thresh, rgb_thresh in cases:
             with self.subTest(domain=domain, stage=stage_idx + 1, priv_w=expected_priv_w):

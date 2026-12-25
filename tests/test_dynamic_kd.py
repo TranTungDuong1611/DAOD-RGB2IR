@@ -77,7 +77,10 @@ def _make_real_fcos_drg_trainer(
     output_dir: str = "outputs",
     dynamic_kd_enabled: bool = True,
     ir_real_max_delta: float = 0.15,
+    ir_real_min_total_weight: float = 0.5,
+    ir_real_attenuation_temperature: float = 0.15,
     artifact_max_delta: float = 0.10,
+    kd_denominator_mode: str = "reliability",
     batch_size: int = 2,
 ):
     torch.manual_seed(7)
@@ -92,8 +95,11 @@ def _make_real_fcos_drg_trainer(
         distill=DistillConfig(
             rgb_teacher=schedule,
             ir_teacher=schedule,
+            kd_denominator_mode=kd_denominator_mode,
             dynamic_kd_enabled=dynamic_kd_enabled,
             dynamic_kd_ir_real_max_delta=ir_real_max_delta,
+            dynamic_kd_ir_real_min_total_weight=ir_real_min_total_weight,
+            dynamic_kd_ir_real_attenuation_temperature=ir_real_attenuation_temperature,
             dynamic_kd_artifact_max_delta=artifact_max_delta,
             dynamic_kd_temperature=0.10,
             dynamic_kd_ema_momentum=0.9,
@@ -170,20 +176,36 @@ def test_defaults_11k_and_distill_config_validation():
     assert defaults.bridge_schedule.phase_ends(11000) == (1500, 3500, 6000, 9000, 11000)
 
     d = DistillConfig()
+    assert d.kd_denominator_mode == "reliability"
     assert d.dynamic_kd_enabled is True
     assert d.dynamic_kd_ir_real_max_delta == 0.15
+    assert d.dynamic_kd_ir_real_min_total_weight == 0.5
+    assert d.dynamic_kd_ir_real_attenuation_temperature == 0.15
     assert d.dynamic_kd_artifact_max_delta == 0.10
     assert d.dynamic_kd_temperature == 0.10
     assert d.dynamic_kd_ema_momentum == 0.98
     assert d.dynamic_kd_min_weight == 0.05
     assert d.dynamic_kd_max_weight == 0.95
+    assert defaults.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.45, 0.4)
+    assert defaults.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.35, 0.3)
+    assert defaults.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.35, 0.3, 0.25)
 
     invalid_cases = [
+        {"kd_denominator_mode": "invalid"},
         {"dynamic_kd_enabled": 1},
         {"dynamic_kd_ir_real_max_delta": -0.01},
         {"dynamic_kd_ir_real_max_delta": 0.51},
         {"dynamic_kd_ir_real_max_delta": float("nan")},
         {"dynamic_kd_ir_real_max_delta": True},
+        {"dynamic_kd_ir_real_min_total_weight": 0.0},
+        {"dynamic_kd_ir_real_min_total_weight": -0.2},
+        {"dynamic_kd_ir_real_min_total_weight": 1.1},
+        {"dynamic_kd_ir_real_min_total_weight": float("nan")},
+        {"dynamic_kd_ir_real_min_total_weight": True},
+        {"dynamic_kd_ir_real_attenuation_temperature": 0.0},
+        {"dynamic_kd_ir_real_attenuation_temperature": -0.1},
+        {"dynamic_kd_ir_real_attenuation_temperature": float("inf")},
+        {"dynamic_kd_ir_real_attenuation_temperature": False},
         {"dynamic_kd_artifact_max_delta": -0.1},
         {"dynamic_kd_artifact_max_delta": 0.6},
         {"dynamic_kd_artifact_max_delta": float("inf")},
@@ -261,6 +283,40 @@ def test_criterion_image_weights_parity_asymmetric_grads_and_validation():
     assert float(empty_res.metrics["kd_selected_count"]) == 0.0
     with pytest.raises(ValueError):
         criterion.distillation(empty_pair, settings, image_weights=(1.0,))
+
+
+def test_criterion_reliability_denominator_eliminates_low_hm_amplification():
+    criterion = DetectionLossCriterion()
+    # Compare two 4-anchor uniform batches with identical box error (GIoU=1-IoU)
+    # and different teacher HM levels: high (0.85) vs low (0.35).
+    s_boxes = [[0, 0, 20, 20]] * 4
+    t_boxes = [[5, 0, 25, 20]] * 4
+    s_pred = _make_pred([[0.5, 0.1, 0.1]] * 4, s_boxes, [0.5] * 4)
+    t_high = _make_pred([[0.85, 0.05, 0.05]] * 4, t_boxes, [0.85] * 4)
+    t_low = _make_pred([[0.35, 0.05, 0.05]] * 4, t_boxes, [0.35] * 4)
+
+    hm_settings = DistillationSettings(top_ratio=1.0, min_hm=0.0, denominator_mode="hm")
+    rel_settings = DistillationSettings(top_ratio=1.0, min_hm=0.0, denominator_mode="reliability")
+
+    # Legacy hm denominator amplifies low-HM batch box loss (~1.49x vs ~1.01x).
+    hm_high = float(criterion.distillation(DistillationPair((s_pred,), (t_high,)), hm_settings).losses["loss_kd_box"])
+    hm_low = float(criterion.distillation(DistillationPair((s_pred,), (t_low,)), hm_settings).losses["loss_kd_box"])
+    assert hm_low > hm_high * 1.4
+
+    # Matched reliability denominator keeps uniform-batch box loss invariant (1.0x)
+    # so per-image attenuation g_b directly reduces low-reliability batch loss.
+    rel_high = float(criterion.distillation(DistillationPair((s_pred,), (t_high,)), rel_settings).losses["loss_kd_box"])
+    rel_low = float(criterion.distillation(DistillationPair((s_pred,), (t_low,)), rel_settings).losses["loss_kd_box"])
+    rel_low_atten = float(
+        criterion.distillation(
+            DistillationPair((s_pred,), (t_low,)), rel_settings, image_weights=(0.55,),
+        ).losses["loss_kd_box"]
+    )
+    assert rel_low == pytest.approx(rel_high, rel=1e-5)
+    assert rel_low_atten == pytest.approx(0.55 * rel_high, rel=1e-5)
+
+    with pytest.raises(ValueError):
+        DistillationSettings(top_ratio=1.0, min_hm=0.0, denominator_mode="unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -350,6 +406,84 @@ def test_branch_a_ema_calibration_bounds_and_edge_cases():
     assert w_ir_off == (0.70,) and w_rgb_off == (0.30,) and m_off == {}
 
 
+def test_branch_a_joint_unreliability_attenuation_all_cases_and_ratio_preservation():
+    settings = DistillationSettings(top_ratio=1.0, min_hm=0.5, hm_alpha=1.0, hm_beta=0.0)
+    gate = DynamicReliabilityGate(
+        enabled=True,
+        ir_real_max_delta=0.15,
+        ir_real_min_total_weight=0.5,
+        ir_real_attenuation_temperature=0.15,
+        temperature=0.10,
+        ema_momentum=0.98,
+        min_weight=0.05,
+        max_weight=0.95,
+    )
+    # Seed explicit historical EMA baselines.
+    gate.ema_rel_ir = 0.80
+    gate.ema_rel_rgb = 0.75
+
+    high_p = _make_pred([[0.96, 0.01, 0.01]], [[0, 0, 10, 10]], [1.0])
+    mid_high_p = _make_pred([[0.90, 0.02, 0.02]], [[0, 0, 10, 10]], [1.0])
+    mid_weak_p = _make_pred([[0.70, 0.15, 0.15]], [[0, 0, 10, 10]], [1.0])
+    weak_p = _make_pred([[0.55, 0.45, 0.40]], [[0, 0, 10, 10]], [1.0])
+    very_weak_p = _make_pred([[0.52, 0.48, 0.45]], [[0, 0, 10, 10]], [1.0])
+    empty_p = _make_pred([[0.10, 0.05, 0.05]], [[0, 0, 10, 10]], [1.0])
+
+    # 6 test images covering every case:
+    # 0: both above EMA -> g_b == 1.0
+    # 1: RGB above, IR below -> g_b == 1.0
+    # 2: IR above, RGB below -> g_b == 1.0
+    # 3: BOTH below EMA equally -> g_b in [0.5, 1.0)
+    # 4: BOTH below EMA asymmetrically (IR drops less than RGB) -> g_b < 1.0 and ratio shifts to IR
+    # 5: IR empty, RGB below EMA -> g_b < 1.0 and ratio shifts to RGB
+    ir_out = AdapterOutput((mid_high_p, weak_p, high_p, weak_p, mid_weak_p, empty_p))
+    rgb_out = AdapterOutput((high_p, high_p, weak_p, weak_p, very_weak_p, weak_p))
+    w_ir, w_rgb, metrics = gate.compute_ir_real_weights(
+        ir_out, rgb_out, settings, base_rgb_weight=0.45,
+    )
+    totals = [a + b for a, b in zip(w_ir, w_rgb)]
+    assert totals[0] == pytest.approx(1.0)
+    assert totals[1] == pytest.approx(1.0)
+    assert totals[2] == pytest.approx(1.0)
+    assert 0.5 <= totals[3] < 1.0
+    assert 0.5 <= totals[4] < 1.0
+    assert 0.5 <= totals[5] < 1.0
+    # Ratios still reflect relative teacher advantage when attenuated.
+    assert (w_rgb[4] / totals[4]) < 0.45
+    assert (w_rgb[5] / totals[5]) > 0.45
+    assert metrics["dyn_kd_total_w_max"] == pytest.approx(1.0)
+    assert metrics["dyn_kd_total_w_min"] == pytest.approx(min(totals))
+
+    # Attenuation-only ablation (ir_real_max_delta=0.0, min_total_weight=0.5):
+    # keeps exact stage ratio (0.45/0.55) while attenuating when both teachers drop.
+    atten_only = DynamicReliabilityGate(
+        enabled=True,
+        ir_real_max_delta=0.0,
+        ir_real_min_total_weight=0.5,
+        ir_real_attenuation_temperature=0.15,
+    )
+    atten_only.ema_rel_ir = 0.80
+    atten_only.ema_rel_rgb = 0.75
+    w_ir_ao, w_rgb_ao, _ = atten_only.compute_ir_real_weights(
+        AdapterOutput((weak_p,)), AdapterOutput((very_weak_p,)), settings, base_rgb_weight=0.45,
+    )
+    total_ao = w_ir_ao[0] + w_rgb_ao[0]
+    assert 0.5 <= total_ao < 1.0
+    assert (w_rgb_ao[0] / total_ao) == pytest.approx(0.45, abs=1e-6)
+    assert (w_ir_ao[0] / total_ao) == pytest.approx(0.55, abs=1e-6)
+
+    # Setting min_total_weight=1.0 disables attenuation cleanly (strict sum == 1.0).
+    no_atten = DynamicReliabilityGate(
+        enabled=True, ir_real_max_delta=0.15, ir_real_min_total_weight=1.0,
+    )
+    no_atten.ema_rel_ir = 0.80
+    no_atten.ema_rel_rgb = 0.75
+    w_ir_na, w_rgb_na, _ = no_atten.compute_ir_real_weights(
+        AdapterOutput((weak_p,)), AdapterOutput((very_weak_p,)), settings, base_rgb_weight=0.45,
+    )
+    assert w_ir_na[0] + w_rgb_na[0] == pytest.approx(1.0)
+
+
 # ---------------------------------------------------------------------------
 # 4. Translation fidelity & Branch B (ir_gan / saga)
 # ---------------------------------------------------------------------------
@@ -411,7 +545,20 @@ def test_branch_b_fidelity_artifact_shift_and_separate_domain_emas():
 @pytest.mark.parametrize(
     ("domain", "stage_idx", "expected_log_keys"),
     [
-        ("ir_real", 2, ("dyn_kd_rgb_w_mean", "dyn_kd_rgb_w_min", "dyn_kd_rgb_w_max", "dyn_kd_rel_ir", "dyn_kd_rel_rgb")),
+        (
+            "ir_real",
+            2,
+            (
+                "dyn_kd_rgb_w_mean",
+                "dyn_kd_rgb_w_min",
+                "dyn_kd_rgb_w_max",
+                "dyn_kd_total_w_mean",
+                "dyn_kd_total_w_min",
+                "dyn_kd_total_w_max",
+                "dyn_kd_rel_ir",
+                "dyn_kd_rel_rgb",
+            ),
+        ),
         ("ir_gan", 2, ("dyn_kd_priv_w_mean", "dyn_kd_priv_w_min", "dyn_kd_priv_w_max", "dyn_kd_fidelity_mean")),
         ("saga", 2, ("dyn_kd_priv_w_mean", "dyn_kd_priv_w_min", "dyn_kd_priv_w_max", "dyn_kd_fidelity_mean")),
     ],
@@ -456,7 +603,12 @@ def test_real_fcos_trainer_drg_kd_zero_extra_forwards_and_ir_only_ema(
 def test_disabled_flag_matches_zero_max_delta_exactly(domain):
     t_off = _make_real_fcos_drg_trainer(domain, 2, dynamic_kd_enabled=False)
     t_zero = _make_real_fcos_drg_trainer(
-        domain, 2, dynamic_kd_enabled=True, ir_real_max_delta=0.0, artifact_max_delta=0.0,
+        domain,
+        2,
+        dynamic_kd_enabled=True,
+        ir_real_max_delta=0.0,
+        ir_real_min_total_weight=1.0,
+        artifact_max_delta=0.0,
     )
     torch.manual_seed(99)
     logs_off = t_off.train_one_iteration()
@@ -505,22 +657,34 @@ def test_checkpoint_roundtrip_and_legacy_checkpoint_without_gate():
 def test_cli_parses_dynamic_kd_flags_and_11k_defaults():
     default_cfg = build_training_config(parse_args(["--data_root", "synthetic"]))
     assert default_cfg.total_iters == 11000
+    assert default_cfg.distill.kd_denominator_mode == "reliability"
     assert default_cfg.distill.dynamic_kd_enabled is True
     assert default_cfg.distill.dynamic_kd_ir_real_max_delta == 0.15
+    assert default_cfg.distill.dynamic_kd_ir_real_min_total_weight == 0.5
+    assert default_cfg.distill.dynamic_kd_ir_real_attenuation_temperature == 0.15
     assert default_cfg.distill.dynamic_kd_artifact_max_delta == 0.10
+    assert default_cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.45, 0.4)
+    assert default_cfg.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.35, 0.3)
+    assert default_cfg.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.35, 0.3, 0.25)
 
     disabled_cfg = build_training_config(parse_args([
         "--data_root", "synthetic",
+        "--kd-denominator-mode", "hm",
         "--no-dynamic-kd",
         "--dynamic-kd-ir-real-max-delta", "0.2",
+        "--dynamic-kd-ir-real-min-total-weight", "0.6",
+        "--dynamic-kd-ir-real-attenuation-temperature", "0.2",
         "--dynamic-kd-artifact-max-delta", "0.05",
         "--dynamic-kd-temperature", "0.15",
         "--dynamic-kd-ema-momentum", "0.95",
         "--dynamic-kd-min-weight", "0.1",
         "--dynamic-kd-max-weight", "0.9",
     ]))
+    assert disabled_cfg.distill.kd_denominator_mode == "hm"
     assert disabled_cfg.distill.dynamic_kd_enabled is False
     assert disabled_cfg.distill.dynamic_kd_ir_real_max_delta == 0.2
+    assert disabled_cfg.distill.dynamic_kd_ir_real_min_total_weight == 0.6
+    assert disabled_cfg.distill.dynamic_kd_ir_real_attenuation_temperature == 0.2
     assert disabled_cfg.distill.dynamic_kd_artifact_max_delta == 0.05
     assert disabled_cfg.distill.dynamic_kd_temperature == 0.15
     assert disabled_cfg.distill.dynamic_kd_ema_momentum == 0.95

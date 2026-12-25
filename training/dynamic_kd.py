@@ -142,6 +142,8 @@ class DynamicReliabilityGate:
 
     enabled: bool = True
     ir_real_max_delta: float = 0.15
+    ir_real_min_total_weight: float = 0.5
+    ir_real_attenuation_temperature: float = 0.15
     artifact_max_delta: float = 0.10
     temperature: float = 0.10
     ema_momentum: float = 0.98
@@ -157,6 +159,8 @@ class DynamicReliabilityGate:
         return cls(
             enabled=distill_config.dynamic_kd_enabled,
             ir_real_max_delta=distill_config.dynamic_kd_ir_real_max_delta,
+            ir_real_min_total_weight=distill_config.dynamic_kd_ir_real_min_total_weight,
+            ir_real_attenuation_temperature=distill_config.dynamic_kd_ir_real_attenuation_temperature,
             artifact_max_delta=distill_config.dynamic_kd_artifact_max_delta,
             temperature=distill_config.dynamic_kd_temperature,
             ema_momentum=distill_config.dynamic_kd_ema_momentum,
@@ -165,8 +169,14 @@ class DynamicReliabilityGate:
         )
 
     @property
+    def ir_real_attenuation_active(self) -> bool:
+        return self.enabled and self.ir_real_min_total_weight < 1.0
+
+    @property
     def ir_real_active(self) -> bool:
-        return self.enabled and self.ir_real_max_delta > 0.0
+        return self.enabled and (
+            self.ir_real_max_delta > 0.0 or self.ir_real_min_total_weight < 1.0
+        )
 
     @property
     def artifact_active(self) -> bool:
@@ -177,6 +187,19 @@ class DynamicReliabilityGate:
         high = max(self.max_weight, base_weight)
         raw = base_weight + max_delta * math.tanh(delta / self.temperature)
         return float(max(low, min(high, raw)))
+
+    def _joint_total_weight(self, best_relative_delta: Optional[float]) -> float:
+        if (
+            not self.ir_real_attenuation_active
+            or best_relative_delta is None
+            or best_relative_delta >= 0.0
+        ):
+            return 1.0
+        floor = float(self.ir_real_min_total_weight)
+        scale = floor + (1.0 - floor) * math.exp(
+            best_relative_delta / self.ir_real_attenuation_temperature
+        )
+        return float(max(floor, min(1.0, scale)))
 
     def compute_ir_real_weights(
         self,
@@ -203,18 +226,26 @@ class DynamicReliabilityGate:
 
         w_rgb_list = []
         w_ir_list = []
+        total_w_list = []
         for r_ir, r_rgb in zip(rel_ir, rel_rgb):
             if r_ir is None and r_rgb is None:
-                w_rgb_b = base_rgb
+                w_rgb_rel = base_rgb
+                best_delta = None
             elif r_ir is None:
-                w_rgb_b = self._bounded_weight(base_rgb, r_rgb, self.ir_real_max_delta)
+                w_rgb_rel = self._bounded_weight(base_rgb, r_rgb, self.ir_real_max_delta)
+                best_delta = None if ref_rgb is None else (r_rgb - ref_rgb)
             elif r_rgb is None:
-                w_rgb_b = self._bounded_weight(base_rgb, -r_ir, self.ir_real_max_delta)
+                w_rgb_rel = self._bounded_weight(base_rgb, -r_ir, self.ir_real_max_delta)
+                best_delta = None if ref_ir is None else (r_ir - ref_ir)
             else:
-                delta = (r_rgb - ref_rgb) - (r_ir - ref_ir)
-                w_rgb_b = self._bounded_weight(base_rgb, delta, self.ir_real_max_delta)
-            w_rgb_list.append(w_rgb_b)
-            w_ir_list.append(1.0 - w_rgb_b)
+                d_rgb = r_rgb - ref_rgb
+                d_ir = r_ir - ref_ir
+                w_rgb_rel = self._bounded_weight(base_rgb, d_rgb - d_ir, self.ir_real_max_delta)
+                best_delta = max(d_rgb, d_ir)
+            total_w_b = self._joint_total_weight(best_delta)
+            w_rgb_list.append(total_w_b * w_rgb_rel)
+            w_ir_list.append(total_w_b * (1.0 - w_rgb_rel))
+            total_w_list.append(total_w_b)
 
         self.ema_rel_ir = _update_ema(self.ema_rel_ir, batch_mean_ir, self.ema_momentum)
         self.ema_rel_rgb = _update_ema(self.ema_rel_rgb, batch_mean_rgb, self.ema_momentum)
@@ -223,6 +254,9 @@ class DynamicReliabilityGate:
             "dyn_kd_rgb_w_mean": float(sum(w_rgb_list) / len(w_rgb_list)),
             "dyn_kd_rgb_w_min": float(min(w_rgb_list)),
             "dyn_kd_rgb_w_max": float(max(w_rgb_list)),
+            "dyn_kd_total_w_mean": float(sum(total_w_list) / len(total_w_list)),
+            "dyn_kd_total_w_min": float(min(total_w_list)),
+            "dyn_kd_total_w_max": float(max(total_w_list)),
         }
         if batch_mean_ir is not None:
             metrics["dyn_kd_rel_ir"] = batch_mean_ir

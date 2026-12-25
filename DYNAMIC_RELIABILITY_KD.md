@@ -3,7 +3,7 @@
 > **Nhánh (Branch):** `feat/dynamic-reliability-kd`  
 > **Nhánh gốc (Base):** `feat/privileged-rgb-kd` (`97dcefa`)  
 > **Worktree:** `D:\Documents\DAOD-Duccuong-exp1-dynamic-kd`  
-> **Trạng thái:** Đã hoàn thiện code `.py`, unit/integration tests và đồng bộ Kaggle notebook (lịch mặc định **11k**, giữ nguyên trọng số nền cho lượt chạy đối chứng đầu tiên) — chờ chạy thực nghiệm GPU  
+> **Trạng thái:** Đã hoàn thiện `DRG-KD` + Cải thiện 1 (cầu dao tổng lực `g_b` trên `ir_real`, mẫu số khớp cặp `sum(reliability)` theo Phương án B, và trọng số neo giảm chậm `-0.05/stage`), unit/integration tests và đồng bộ Kaggle notebook (lịch mặc định **11k**) — chờ chạy thực nghiệm GPU  
 
 ---
 
@@ -20,10 +20,10 @@
 ## Phần 1 — Bài toán & Nguyên tắc điều tiết theo từng ảnh
 
 ### 1.1. Điểm nghẽn của lịch chia trọng số KD cứng
-Trong `feat/privileged-rgb-kd` hiện tại, mỗi khi có 2 teacher cùng dạy Student, mọi ảnh trong cùng một batch đều nhận cùng một cặp trọng số KD cố định theo stage:
-- Trên **`ir_real` (Stages 3–5):** `w_rgb = (0.5, 0.4, 0.3)` và `w_ir = 1 - w_rgb`.
-- Trên **`MID` (Stages 3–5):** `w_rgb_priv = (0.4, 0.3, 0.2)` và `w_ir = 1 - w_rgb_priv`.
-- Trên **`ir_gan` (Stages 2–5):** `w_rgb_priv = (0.4, 0.3, 0.2, 0.1)` và `w_ir = 1 - w_rgb_priv`.
+Trong `feat/privileged-rgb-kd` trước đây, mỗi khi có 2 teacher cùng dạy Student, mọi ảnh trong cùng một batch đều nhận cùng một cặp trọng số KD cố định theo stage, và trọng số neo của `rgb_teacher` giảm khá gấp (`-0.10/stage` xuống tận `0.10` ở `ir_gan` Stage 5). Trên nhánh hiện tại, trọng số neo mặc định được điều chỉnh giảm chậm hơn (`-0.05/stage`) để giữ mỏ neo RGB đủ vững ở các stage cuối:
+- Trên **`ir_real` (Stages 3–5):** `w_rgb = (0.50, 0.45, 0.40)` và `w_ir = 1 - w_rgb`.
+- Trên **`MID` (Stages 3–5):** `w_rgb_priv = (0.40, 0.35, 0.30)` và `w_ir = 1 - w_rgb_priv`.
+- Trên **`ir_gan` (Stages 2–5):** `w_rgb_priv = (0.40, 0.35, 0.30, 0.25)` và `w_ir = 1 - w_rgb_priv`.
 
 Trên thực tế, trong một batch có thể có ảnh chụp ban ngày đường biên sắc nét (lợi thế của `rgb_teacher`) nằm cạnh ảnh ban đêm hoặc lóa nhiệt (lợi thế của `ir_teacher`), hoặc ảnh `ir_gan` dịch đẹp nằm cạnh ảnh bị nhòe/hallucination. Chia cứng khiến Student vẫn bị kéo theo teacher đang yếu ở chính bối cảnh ảnh đó.
 
@@ -65,17 +65,24 @@ $$\Delta_b^{\text{rel}} = \big(r_{\text{rgb},b} - \bar{r}_{\text{rgb}}\big) - \b
 - Lưu ý học thuật: lịch nền `(0.5, 0.4, 0.3)` là **siêu tham số đặt tay đã cho kết quả tốt nhất hiện tại (`39.17 AP`)**, không phải một "lịch chuẩn" tuyệt đối. Vì kỳ vọng của mỗi độ lệch so với EMA của chính nó tiến về `0`, trọng số trung bình sẽ dao động cân bằng quanh điểm neo nền thay vì trôi hẳn về một thầy.
 - Nếu cả hai thầy đều vượt mặt bằng cùng một mức thì $\Delta_b^{\text{rel}} = 0$ (không nghiêng về ai).
 
-### 2.3. Tính trọng số phần bù có chặn biên
-$$w_{\text{rgb},b} = \text{clip}\!\left(w_{\text{rgb}}^{\text{base}} + \delta_{\text{ir\_real}} \cdot \tanh\!\left(\frac{\Delta_b^{\text{rel}}}{\tau}\right),\; w_{\min},\; w_{\max}\right), \qquad w_{\text{ir},b} = 1 - w_{\text{rgb},b}$$
+### 2.3. Tính trọng số phần bù có chặn biên & Cầu dao giảm tổng lực KD ($g_b$)
+Bước 1 — Chia tỷ lệ tương đối giữa 2 thầy (tổng $= 1$):
+$$w_{\text{rgb},b}^{\text{rel}} = \text{clip}\!\left(w_{\text{rgb}}^{\text{base}} + \delta_{\text{ir\_real}} \cdot \tanh\!\left(\frac{\Delta_b^{\text{rel}}}{\tau}\right),\; w_{\min},\; w_{\max}\right), \qquad w_{\text{ir},b}^{\text{rel}} = 1 - w_{\text{rgb},b}^{\text{rel}}$$
 
-Với mặc định đề xuất $\delta_{\text{ir\_real}} = 0.15,\; \tau = 0.10,\; [w_{\min}, w_{\max}] = [0.05, 0.95]$:
-- Stage 3 (nền `0.50`): `w_rgb` $\in [0.35, 0.65]$.
-- Stage 4 (nền `0.40`): `w_rgb` $\in [0.25, 0.55]$.
-- Stage 5 (nền `0.30`): `w_rgb` $\in [0.15, 0.45]$.
+Với mặc định đề xuất $\delta_{\text{ir\_real}} = 0.15,\; \tau = 0.10,\; [w_{\min}, w_{\max}] = [0.05, 0.95]$ quanh lịch neo `(0.50, 0.45, 0.40)`:
+- Stage 3 (nền `0.50`): `w_rgb_rel` $\in [0.35, 0.65]$.
+- Stage 4 (nền `0.45`): `w_rgb_rel` $\in [0.30, 0.60]$.
+- Stage 5 (nền `0.40`): `w_rgb_rel` $\in [0.25, 0.55]$.
+
+Bước 2 — **Cầu dao giảm tổng lực KD một chiều khi cả 2 thầy cùng tụt dưới EMA** (*Joint-Unreliability Attenuation*):
+Gọi $m_b = \max\big(r_{\text{rgb},b} - \bar{r}_{\text{rgb}},\; r_{\text{ir},b} - \bar{r}_{\text{ir}}\big)$ là độ lệch của thầy tốt hơn trên ảnh $b$:
+$$g_b = \begin{cases} 1.0 & \text{nếu } m_b \ge 0 \\ g_{\min} + (1 - g_{\min})\exp\!\left(\dfrac{m_b}{\tau_g}\right) & \text{nếu } m_b < 0 \end{cases}, \qquad w_{\text{rgb},b} = g_b \cdot w_{\text{rgb},b}^{\text{rel}},\quad w_{\text{ir},b} = g_b \cdot w_{\text{ir},b}^{\text{rel}}$$
+
+Với mặc định $g_{\min} = 0.50,\; \tau_g = 0.15$: chỉ khi **cả 2 thầy cùng tụt dưới mặt bằng EMA** ($m_b < 0$) thì tổng lực KD của riêng ảnh đó mới giảm mượt (tối đa còn 50% để tránh bỏ rơi ảnh đêm khó); mọi trường hợp có ít nhất 1 thầy đạt từ mặt bằng trở lên giữ nguyên $g_b = 1.0$.
 
 **Trường hợp biên:**
-- Cả hai teacher đều không chọn được anchor nào trên ảnh $b$ $\Rightarrow$ giữ nguyên trọng số nền $(w_{\text{rgb}}^{\text{base}}, 1 - w_{\text{rgb}}^{\text{base}})$.
-- Chỉ một teacher rỗng ($|S_{T,b}| = 0$) $\Rightarrow$ gán $r_{T,b} = 0$ để trọng số tự dịch về teacher còn lại (và **không** đưa giá trị `0` đó vào cập nhật EMA).
+- Cả hai teacher đều không chọn được anchor nào trên ảnh $b$ $\Rightarrow$ giữ nguyên trọng số nền (và không có anchor nào sinh loss).
+- Chỉ một teacher rỗng ($|S_{T,b}| = 0$) $\Rightarrow$ dịch tỷ lệ về teacher còn lại, đánh giá $m_b$ bằng chính teacher còn lại (và **không** đưa mẫu rỗng vào cập nhật EMA).
 
 ---
 
@@ -112,9 +119,11 @@ Với mặc định đề xuất $\delta_{\text{art}} = 0.10$:
 
 ## Phần 4 — Tích hợp an toàn vào hàm Loss KD & Đối chứng (Ablation)
 
-### 4.1. Gắn `image_weights` vào tử số của `DetectionLossCriterion.distillation()`
-Thay vì tách thành `B` lần tính loss rời, chỉ cần thêm tham số tùy chọn `image_weights` (chiều dài $B$) vào `distillation()`. Với mỗi dòng anchor được chọn thuộc ảnh $b$, nhân thêm trọng số $w_{T,b}$ vào **tử số** của `loss_kd_cls`, `loss_kd_box`, `loss_kd_quality` (và `loss_kd_uhl`), còn **mẫu số** giữ nguyên:
-$$L_{\text{KD}}^{(T)} = \frac{\sum_{b=0}^{B-1} w_{T,b} \sum_{i \in S_{T,b}} \text{rel}_{T,b,i} \cdot \ell_{T,b,i}}{\sum_{b=0}^{B-1} \sum_{i \in S_{T,b}} \text{hm}_{T,b,i}}$$
+### 4.1. Gắn `image_weights` vào tử số & Sửa mẫu số khớp cặp (`kd_denominator_mode = "reliability"`)
+Thay vì tách thành `B` lần tính loss rời, tham số tùy chọn `image_weights` (chiều dài $B$) chỉ nhân vào **tử số** của `loss_kd_cls`, `loss_kd_box`, `loss_kd_quality` (và `loss_kd_uhl`), còn **mẫu số** mặc định được chuẩn hóa khớp cặp với trọng số anchor $\text{rel}_{T,b,i} = \exp(-(1-\text{hm}_{T,b,i})/\alpha)$ (có công tắc `--kd-denominator-mode hm` để quay về mẫu số cũ $\sum \text{hm}$ khi đối chứng baseline):
+$$L_{\text{KD}}^{(T)} = \frac{\sum_{b=0}^{B-1} w_{T,b} \sum_{i \in S_{T,b}} \text{rel}_{T,b,i} \cdot \ell_{T,b,i}}{\max\!\left(1,\;\sum_{b=0}^{B-1} \sum_{i \in S_{T,b}} \text{rel}_{T,b,i}\right)}$$
+
+Nhờ mẫu số khớp cặp `sum(reliability)` (Phương án B), các batch tối/nhiễu không còn bị phóng đại ngược `~1.49×` như khi chia cho `sum(hm)`, giúp hệ số giảm lực $g_b$ ở Nhánh A phát huy đúng mức giảm thiết kế.
 
 ### 4.2. Vì sao tránh trọn vẹn các lỗi thực nghiệm cũ
 - **Không lặp lại lỗi teo mẫu số của `consensus-v2`:** không lọc bỏ bất kỳ anchor nào, mẫu số `selected_hm.sum()` giữ nguyên 100%, tránh khuếch đại dương tính giả ở Stage 5.
@@ -129,17 +138,17 @@ Khi tắt cổng động hoặc đặt $\delta = 0$, $w_{T,b} \equiv w_T^{\text{
 
 ### 4.4. Log chẩn đoán & Trạng thái checkpoint dự kiến
 - **4 số thực EMA lưu trong checkpoint (không ảnh hưởng inference):** `r_ir`, `r_rgb`, `f_ir_gan`, `f_mid`.
-- **Metrics dự kiến ghi log (phục vụ kiểm tra và vẽ biểu đồ paper):** `dyn_kd_rgb_weight_mean/min/max`, `dyn_kd_rel_ir`, `dyn_kd_rel_rgb`, `dyn_kd_fidelity_mean`.
+- **Metrics ghi log (phục vụ kiểm tra và vẽ biểu đồ paper):** `dyn_kd_rgb_w_mean/min/max`, `dyn_kd_total_w_mean/min/max`, `dyn_kd_rel_ir`, `dyn_kd_rel_rgb`, `dyn_kd_fidelity_mean`.
 
 ---
 
 ## Cấu hình mặc định đã chốt & Lệnh chạy thực nghiệm
 
 - **Lịch 5 giai đoạn mặc định (11k):** `total_iters = 11000`, `bridge_phase_fractions = (0.13636, 0.31818, 0.54545, 0.81818, 1.0)` → kết thúc tại `1500 / 3500 / 6000 / 9000 / 11000`.
-- **Trọng số nền giữ nguyên cho lần chạy đối chứng đầu tiên:** `ir_real = (0.0, 0.0, 0.5, 0.4, 0.3)`, `MID priv = (0.0, 0.0, 0.4, 0.3, 0.2)`, `ir_gan priv = (0.0, 0.4, 0.3, 0.2, 0.1)`.
-- **Siêu tham số `DRG-KD` mặc định:** `dynamic_kd_enabled = True`, `ir_real_max_delta = 0.15`, `artifact_max_delta = 0.10`, `temperature = 0.10`, `ema_momentum = 0.98`, `[min_weight, max_weight] = [0.05, 0.95]`.
+- **Trọng số neo mặc định (giảm `-0.05/stage`, `ir_gan` bắt đầu `6:4`):** `ir_real = (0.0, 0.0, 0.50, 0.45, 0.40)`, `MID priv = (0.0, 0.0, 0.40, 0.35, 0.30)`, `ir_gan priv = (0.0, 0.40, 0.35, 0.30, 0.25)`.
+- **Siêu tham số `DRG-KD` + Cải thiện 1 mặc định:** `dynamic_kd_enabled = True`, `kd_denominator_mode = "reliability"`, `ir_real_max_delta = 0.15`, `ir_real_min_total_weight = 0.50`, `ir_real_attenuation_temperature = 0.15`, `artifact_max_delta = 0.10`, `temperature = 0.10`, `ema_momentum = 0.98`, `[min_weight, max_weight] = [0.05, 0.95]`.
 
-### 1. Chạy đầy đủ (`DRG-KD` cả Nhánh A + Nhánh B, lịch 11k)
+### 1. Chạy đầy đủ (`DRG-KD` + Cải thiện 1, lịch 11k)
 ```bash
 nohup python -u example_flir.py \
   --workflow gan_bridge \
@@ -152,17 +161,25 @@ nohup python -u example_flir.py \
 ```
 
 ### 2. Ablation đối chứng
-- **Baseline 11k tắt `DRG-KD` (trùng khớp toán học `feat/privileged-rgb-kd` @11k):**
+- **Baseline 11k tắt `DRG-KD` & giữ mẫu số cũ `hm` (cùng trọng số neo mới):**
   ```bash
-  python -u example_flir.py --workflow gan_bridge --data_root "$DATA" --gan-weights "$GAN" --output_dir "$OUT_PRIV_11K" --no-dynamic-kd --batch_size 4 --workers 4
+  python -u example_flir.py --workflow gan_bridge --data_root "$DATA" --gan-weights "$GAN" --output_dir "$OUT_STATIC_11K" --no-dynamic-kd --kd-denominator-mode hm --batch_size 4 --workers 4
+  ```
+- **Chỉ bật mẫu số Phương án B (`reliability`), tắt `DRG-KD`:**
+  ```bash
+  python -u example_flir.py --workflow gan_bridge --data_root "$DATA" --gan-weights "$GAN" --output_dir "$OUT_DENOM_ONLY_11K" --no-dynamic-kd --kd-denominator-mode reliability --batch_size 4 --workers 4
+  ```
+- **Tắt cầu dao tổng lực (`g_b`), chỉ giữ gating tỷ lệ v1:**
+  ```bash
+  python -u example_flir.py --workflow gan_bridge --data_root "$DATA" --gan-weights "$GAN" --output_dir "$OUT_DRG_NO_ATTEN_11K" --dynamic-kd-ir-real-min-total-weight 1.0 --batch_size 4 --workers 4
   ```
 - **Chỉ bật Nhánh A (`ir_real`, tắt artifact gate trên `ir_gan`/`MID`):**
   ```bash
   python -u example_flir.py --workflow gan_bridge --data_root "$DATA" --gan-weights "$GAN" --output_dir "$OUT_DRG_A_11K" --dynamic-kd-artifact-max-delta 0.0 --batch_size 4 --workers 4
   ```
-- **Chỉ bật Nhánh B (`ir_gan`/`MID`, tắt gating trên `ir_real`):**
+- **Chỉ bật Nhánh B (`ir_gan`/`MID`, tắt gating & cầu dao trên `ir_real`):**
   ```bash
-  python -u example_flir.py --workflow gan_bridge --data_root "$DATA" --gan-weights "$GAN" --output_dir "$OUT_DRG_B_11K" --dynamic-kd-ir-real-max-delta 0.0 --batch_size 4 --workers 4
+  python -u example_flir.py --workflow gan_bridge --data_root "$DATA" --gan-weights "$GAN" --output_dir "$OUT_DRG_B_11K" --dynamic-kd-ir-real-max-delta 0.0 --dynamic-kd-ir-real-min-total-weight 1.0 --batch_size 4 --workers 4
   ```
 
 ### 3. Đánh giá COCO sau huấn luyện (`--model-key all`)

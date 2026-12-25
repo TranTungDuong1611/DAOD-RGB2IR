@@ -56,6 +56,9 @@ class DistillConfig:
     # Uncertainty Weighting: weight = exp(-(1-HM) / un_regular_alpha)
     un_regular_alpha: float = 1.0
     kd_gamma: float = 2.0
+    # KD denominator normalization: "reliability" matches the exp(-(1-HM)/alpha)
+    # numerator weights; "hm" keeps the legacy selected_hm.sum() denominator.
+    kd_denominator_mode: str = "reliability"
     # Class-balanced KD selection: reserve up to min_share of top-K per class
     # (only from rows clearing min_hm * scale[c]) to protect rare/small classes.
     class_balance_min_share: float = 0.15
@@ -63,6 +66,8 @@ class DistillConfig:
     # Dynamic Reliability-Guided Dual-Teacher Distillation (DRG-KD).
     dynamic_kd_enabled: bool = True
     dynamic_kd_ir_real_max_delta: float = 0.15
+    dynamic_kd_ir_real_min_total_weight: float = 0.5
+    dynamic_kd_ir_real_attenuation_temperature: float = 0.15
     dynamic_kd_artifact_max_delta: float = 0.10
     dynamic_kd_temperature: float = 0.10
     dynamic_kd_ema_momentum: float = 0.98
@@ -72,6 +77,8 @@ class DistillConfig:
     def __post_init__(self):
         if self.hm_alpha < 0 or self.hm_beta < 0 or self.un_regular_alpha <= 0:
             raise ValueError("invalid HM/uncertainty settings")
+        if self.kd_denominator_mode not in {"hm", "reliability"}:
+            raise ValueError("kd_denominator_mode must be 'hm' or 'reliability'")
         scales = tuple(self.class_min_hm_scales)
         if not scales or any(
             isinstance(s, bool) or not math.isfinite(s) or s <= 0.0 for s in scales
@@ -94,6 +101,22 @@ class DistillConfig:
             if isinstance(value, bool) or not math.isfinite(value) or not 0.0 <= value <= 0.5:
                 raise ValueError(f"{name} must be finite and in [0, 0.5]")
             setattr(self, name, float(value))
+        if (
+            isinstance(self.dynamic_kd_ir_real_min_total_weight, bool)
+            or not math.isfinite(self.dynamic_kd_ir_real_min_total_weight)
+            or not 0.0 < self.dynamic_kd_ir_real_min_total_weight <= 1.0
+        ):
+            raise ValueError("dynamic_kd_ir_real_min_total_weight must be finite and in (0, 1]")
+        self.dynamic_kd_ir_real_min_total_weight = float(self.dynamic_kd_ir_real_min_total_weight)
+        if (
+            isinstance(self.dynamic_kd_ir_real_attenuation_temperature, bool)
+            or not math.isfinite(self.dynamic_kd_ir_real_attenuation_temperature)
+            or self.dynamic_kd_ir_real_attenuation_temperature <= 0.0
+        ):
+            raise ValueError("dynamic_kd_ir_real_attenuation_temperature must be finite and positive")
+        self.dynamic_kd_ir_real_attenuation_temperature = float(
+            self.dynamic_kd_ir_real_attenuation_temperature
+        )
         if (
             isinstance(self.dynamic_kd_temperature, bool)
             or not math.isfinite(self.dynamic_kd_temperature)
