@@ -53,6 +53,9 @@ class AugConfig:
     brightness_mag:          float = 0.2   # ±20% brightness
     contrast_prob:           float = 0.5
     contrast_mag:            float = 0.2   # ±20% contrast
+    # Optional D3T-style strong augmentation (ColorJitter + RandomGrayscale + Blur + 3x RandomErasing)
+    strong_aug:              bool  = False
+    strong_aug_erasing:      bool  = True
     # Small-Patch Masked Image Consistency (applied to unlabeled ir_real student views)
     mic_prob:                float = 0.8
     mic_patch_size:          int   = 32
@@ -79,6 +82,10 @@ class AugConfig:
             or self.blur_sigma_max < 0.1
         ):
             raise ValueError("blur_sigma_max must be finite and >= 0.1")
+        if not isinstance(self.strong_aug, bool):
+            raise ValueError("strong_aug must be a boolean")
+        if not isinstance(self.strong_aug_erasing, bool):
+            raise ValueError("strong_aug_erasing must be a boolean")
         if type(self.mic_patch_size) is not int or self.mic_patch_size < 1:
             raise ValueError("mic_patch_size must be a positive integer")
         if (

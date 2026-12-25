@@ -25,6 +25,8 @@ def test_aug_config_defaults_and_validation():
     assert defaults.brightness_mag == 0.2
     assert defaults.contrast_prob == 0.5
     assert defaults.contrast_mag == 0.2
+    assert defaults.strong_aug is False
+    assert defaults.strong_aug_erasing is True
     assert defaults.mic_prob == 0.8
     assert defaults.mic_patch_size == 32
     assert defaults.mic_mask_ratio == 0.35
@@ -43,6 +45,8 @@ def test_aug_config_defaults_and_validation():
         {"mic_patch_size": 32.0},
         {"mic_mask_ratio": -0.1},
         {"mic_mask_ratio": 1.0},
+        {"strong_aug": 1},
+        {"strong_aug_erasing": "yes"},
     ]
     for kwargs in invalid_cases:
         with pytest.raises(ValueError):
@@ -242,3 +246,87 @@ def test_cli_parses_mic_and_stage5_defaults_and_overrides():
     assert custom_cfg.aug.mic_patch_size == 16
     assert custom_cfg.aug.mic_mask_ratio == 0.25
     assert custom_cfg.loss.feature_consistency_stage5_scale == 0.25
+
+
+def test_strong_aug_bounds_grayscale_clone_safety_and_erasing_controls():
+    random.seed(123)
+    torch.manual_seed(123)
+    cfg = TrainingConfig(aug=AugConfig(strong_aug=True, strong_aug_erasing=True))
+    augmentor = StudentAugmentor(cfg)
+    # Force grayscale (p=1.0) + erasing to verify cloned view prevents in-place view RuntimeError.
+    from torchvision import transforms as T
+    augmentor._strong_grayscale = T.RandomGrayscale(p=1.0)
+    augmentor._strong_erasing_stages = ((1.0, (0.05, 0.2), (0.5, 2.0)),)
+
+    images = torch.rand(2, 3, 64, 64)
+    snapshot = images.clone()
+    out = augmentor.apply_strong_aug(images, include_erasing=True)
+    assert out.shape == images.shape
+    assert torch.equal(images, snapshot)
+    assert float(out.min()) >= 0.0
+    assert float(out.max()) <= 1.0
+    assert not torch.equal(out, images)
+
+    # Tiny images should not crash GaussianBlur or RandomErasing.
+    tiny = torch.rand(1, 3, 2, 4)
+    tiny_out = augmentor.apply_strong_aug(tiny, include_erasing=True)
+    assert tiny_out.shape == tiny.shape
+    assert float(tiny_out.min()) >= 0.0 and float(tiny_out.max()) <= 1.0
+
+    # CLI flags toggle strong_aug and strong_aug_erasing cleanly.
+    default_cli = build_training_config(parse_args(["--data_root", "synthetic"]))
+    assert default_cli.aug.strong_aug is False
+    assert default_cli.aug.strong_aug_erasing is True
+
+    enabled_cli = build_training_config(parse_args([
+        "--data_root", "synthetic", "--strong-aug", "--no-strong-aug-erasing",
+    ]))
+    assert enabled_cli.aug.strong_aug is True
+    assert enabled_cli.aug.strong_aug_erasing is False
+
+
+def test_data_flow_strong_aug_respects_erasing_flag_and_mic_no_double_mask():
+    from unittest import mock
+
+    rgb_img = torch.rand(1, 3, 64, 64)
+    ir_img = torch.rand(1, 3, 64, 64)
+    target = {"boxes": torch.tensor([[8.0, 8.0, 40.0, 40.0]]), "labels": torch.tensor([0]), "stem": "src"}
+
+    # With strong_aug=True, strong_aug_erasing=True, mic_prob=0.8:
+    # rgb gets include_erasing=True; ir_real gets include_erasing=False (no double-masking).
+    cfg = TrainingConfig(
+        aug=AugConfig(hflip_prob=0.0, strong_aug=True, strong_aug_erasing=True, mic_prob=0.8),
+        intermediate_domain="saga",
+    )
+    augmentor = StudentAugmentor(cfg)
+    flow = RouteDataFlow(
+        [(rgb_img, [target], ("src",))],
+        [(ir_img, ("tgt",))],
+        device="cpu",
+        augmentor=augmentor,
+        gan_translator=FrozenGANTranslator(_IdentityGrayGenerator()),
+    )
+    with mock.patch.object(augmentor, "apply_strong_aug", wraps=augmentor.apply_strong_aug) as spy:
+        flow.prepare(source_domain="rgb", use_gt=True, student_alpha=1.0, teacher_alpha=1.0, appearance_domain="rgb")
+        assert spy.call_args.kwargs["include_erasing"] is True
+        flow.prepare(source_domain="ir", use_gt=False, student_alpha=None, teacher_alpha=None, appearance_domain="ir_real")
+        assert spy.call_args.kwargs["include_erasing"] is False
+
+    # With strong_aug_erasing=False: rgb also skips RandomErasing.
+    cfg_no_erase = TrainingConfig(
+        aug=AugConfig(hflip_prob=0.0, strong_aug=True, strong_aug_erasing=False, mic_prob=0.0),
+        intermediate_domain="saga",
+    )
+    aug2 = StudentAugmentor(cfg_no_erase)
+    flow2 = RouteDataFlow(
+        [(rgb_img, [target], ("src",))],
+        [(ir_img, ("tgt",))],
+        device="cpu",
+        augmentor=aug2,
+        gan_translator=FrozenGANTranslator(_IdentityGrayGenerator()),
+    )
+    with mock.patch.object(aug2, "apply_strong_aug", wraps=aug2.apply_strong_aug) as spy2:
+        flow2.prepare(source_domain="rgb", use_gt=True, student_alpha=1.0, teacher_alpha=1.0, appearance_domain="rgb")
+        assert spy2.call_args.kwargs["include_erasing"] is False
+        flow2.prepare(source_domain="ir", use_gt=False, student_alpha=None, teacher_alpha=None, appearance_domain="ir_real")
+        assert spy2.call_args.kwargs["include_erasing"] is False

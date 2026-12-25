@@ -56,15 +56,53 @@ class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
         return [base_lr * factor for base_lr in self.base_lrs]
 
 
+def _is_backbone_body_param(name: str) -> bool:
+    parts = name.split(".")
+    return any(
+        parts[idx] == "backbone" and parts[idx + 1] == "body"
+        for idx in range(len(parts) - 1)
+    )
+
+
 def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.SGD:
     """Build D3T-style SGD over every trainable student parameter exactly once."""
 
-    parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
-    if not parameters:
-        raise ValueError("student model has no trainable parameters")
     settings = config.optimizer
+    if settings.backbone_lr_mult == 1.0:
+        parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+        if not parameters:
+            raise ValueError("student model has no trainable parameters")
+        return torch.optim.SGD(
+            parameters,
+            lr=settings.base_lr,
+            momentum=settings.momentum,
+            weight_decay=settings.weight_decay,
+        )
+
+    other_params = []
+    backbone_body_params = []
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad:
+            continue
+        if _is_backbone_body_param(name):
+            backbone_body_params.append(parameter)
+        else:
+            other_params.append(parameter)
+
+    param_groups = []
+    if other_params:
+        param_groups.append({"params": other_params, "lr": settings.base_lr})
+    if backbone_body_params:
+        param_groups.append(
+            {
+                "params": backbone_body_params,
+                "lr": settings.base_lr * settings.backbone_lr_mult,
+            }
+        )
+    if not param_groups:
+        raise ValueError("student model has no trainable parameters")
     return torch.optim.SGD(
-        parameters,
+        param_groups,
         lr=settings.base_lr,
         momentum=settings.momentum,
         weight_decay=settings.weight_decay,

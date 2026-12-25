@@ -21,9 +21,11 @@ def make_training_args(settings):
     options = {
         "total_iters": "--total_iters",
         "batch_size": "--batch_size",
+        "grad_accum_steps": "--grad-accum-steps",
         "eval_batch_size": "--eval_batch_size",
         "workers": "--workers",
         "weights": "--weights",
+        "trainable_backbone_layers": "--trainable_backbone_layers",
         "device": "--device",
         "teacher_mode": "--teacher-mode",
         "workflow": "--workflow",
@@ -65,6 +67,7 @@ def make_training_args(settings):
         "lr": "--lr",
         "lr_decay_start_fraction": "--lr-decay-start-fraction",
         "min_lr_ratio": "--min-lr-ratio",
+        "backbone_lr_mult": "--backbone-lr-mult",
         "min_sizes": "--min-sizes",
         "max_size": "--max_size",
         "center_sampling_radius": "--center_sampling_radius",
@@ -89,6 +92,14 @@ def make_training_args(settings):
                 argv.extend(str(item) for item in value)
             else:
                 argv.append(str(value))
+    if settings.get("strong_aug") is not None:
+        argv.append("--strong-aug" if settings["strong_aug"] else "--no-strong-aug")
+    if settings.get("strong_aug_erasing") is not None:
+        argv.append(
+            "--strong-aug-erasing"
+            if settings["strong_aug_erasing"]
+            else "--no-strong-aug-erasing"
+        )
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -262,9 +273,18 @@ def preflight(args, manifest=None):
         "device": str(device),
         **counts,
     })
+    stage_ends_info = (
+        f"stage_ends={config.bridge_schedule.phase_ends(config.total_iters)} "
+        if config.workflow == "gan_bridge"
+        else ""
+    )
     print(
         f"Training: workflow={config.workflow} total_iters={config.total_iters} "
-        f"batch={config.loader.train.batch_size} lr={config.optimizer.base_lr:g} "
+        f"{stage_ends_info}"
+        f"batch={config.loader.train.batch_size}x{config.grad_accum_steps} "
+        f"lr={config.optimizer.base_lr:g} backbone_lr_mult={config.optimizer.backbone_lr_mult:g} "
+        f"trainable_layers={config.model.trainable_backbone_layers} "
+        f"strong_aug={config.aug.strong_aug}(erasing={config.aug.strong_aug_erasing}) "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
         f"fc=(inter={config.loss.color_consistency_weight:g}, "

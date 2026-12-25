@@ -103,6 +103,7 @@ def build_training_config(args) -> TrainingConfig:
             warmup_factor=args.warmup_factor,
             cosine_decay_start_fraction=args.lr_decay_start_fraction,
             min_lr_ratio=args.min_lr_ratio,
+            backbone_lr_mult=args.backbone_lr_mult,
         ),
         ema=EMAConfig(alpha=args.ema_alpha, start_steps=args.ema_start),
         loss=LossConfig(
@@ -129,6 +130,8 @@ def build_training_config(args) -> TrainingConfig:
             blur_prob=args.blur_prob,
             brightness_prob=args.brightness_prob,
             contrast_prob=args.contrast_prob,
+            strong_aug=args.strong_aug,
+            strong_aug_erasing=args.strong_aug_erasing,
             mic_prob=args.mic_prob,
             mic_patch_size=args.mic_patch_size,
             mic_mask_ratio=args.mic_mask_ratio,
@@ -150,6 +153,7 @@ def build_training_config(args) -> TrainingConfig:
         ),
         # Run lifecycle, output, workflow, and monitoring cadence settings.
         total_iters=total_iters,
+        grad_accum_steps=args.grad_accum_steps,
         output_dir=args.output_dir,
         device=args.device,
         workflow=args.workflow,
@@ -175,13 +179,21 @@ def main(args) -> None:
     logger.info("Training log -> %s", log_path)
     device = torch.device(config.device)
     logger.info(
-        "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d",
+        "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d "
+        "batch=%dx%d lr=%g backbone_lr_mult=%g trainable_layers=%d strong_aug=%s(erasing=%s)",
         config.workflow,
         config.teacher_mode,
         config.model.classification_init_mode.value,
         config.model.weights or "none",
         device,
         config.total_iters,
+        config.loader.train.batch_size,
+        config.grad_accum_steps,
+        config.optimizer.base_lr,
+        config.optimizer.backbone_lr_mult,
+        config.model.trainable_backbone_layers,
+        config.aug.strong_aug,
+        config.aug.strong_aug_erasing,
     )
     logger.info(
         "Intermediate domain: %s (%s)",
@@ -284,6 +296,12 @@ def parse_args(argv=None):
         "--phase3-end", "--phase3_end", dest="phase3_end", type=int, default=None
     )
     parser.add_argument("--batch_size", type=int, default=defaults.loader.train.batch_size)
+    parser.add_argument(
+        "--grad-accum-steps",
+        type=int,
+        default=defaults.grad_accum_steps,
+        help="Micro-batches accumulated per optimizer/EMA step (effective batch = batch_size * grad_accum_steps)",
+    )
     parser.add_argument("--eval_batch_size", type=int, default=defaults.loader.eval.batch_size)
     parser.add_argument("--workers", type=int, default=defaults.loader.train.num_workers)
     parser.add_argument(
@@ -305,6 +323,12 @@ def parse_args(argv=None):
         type=float,
         default=defaults.optimizer.min_lr_ratio,
         help="Final cosine LR floor as a fraction of base_lr",
+    )
+    parser.add_argument(
+        "--backbone-lr-mult",
+        type=float,
+        default=defaults.optimizer.backbone_lr_mult,
+        help="LR multiplier applied to backbone.body parameters (1.0 disables differential LR)",
     )
     parser.add_argument(
         "--min-sizes",
@@ -462,6 +486,32 @@ def parse_args(argv=None):
     parser.add_argument("--blur-prob", type=float, default=defaults.aug.blur_prob)
     parser.add_argument("--brightness-prob", type=float, default=defaults.aug.brightness_prob)
     parser.add_argument("--contrast-prob", type=float, default=defaults.aug.contrast_prob)
+    parser.add_argument(
+        "--strong-aug",
+        dest="strong_aug",
+        action="store_true",
+        help="Use D3T-style strong augmentation (ColorJitter + RandomGrayscale + Blur + 3x RandomErasing)",
+    )
+    parser.add_argument(
+        "--no-strong-aug",
+        dest="strong_aug",
+        action="store_false",
+        help="Disable D3T-style strong augmentation and use basic photometric augmentation",
+    )
+    parser.set_defaults(strong_aug=defaults.aug.strong_aug)
+    parser.add_argument(
+        "--strong-aug-erasing",
+        dest="strong_aug_erasing",
+        action="store_true",
+        help="Enable 3-stage RandomErasing inside --strong-aug (skipped on ir_real when MIC is active)",
+    )
+    parser.add_argument(
+        "--no-strong-aug-erasing",
+        dest="strong_aug_erasing",
+        action="store_false",
+        help="Keep only strong ColorJitter + RandomGrayscale + Blur when --strong-aug is enabled",
+    )
+    parser.set_defaults(strong_aug_erasing=defaults.aug.strong_aug_erasing)
     parser.add_argument(
         "--mic-prob", type=float, default=defaults.aug.mic_prob,
         help="Probability of applying Small-Patch MIC to each unlabeled ir_real student image",

@@ -30,9 +30,14 @@ from test_curriculum_wrapper_integration import (
 def bridge_config(output_dir="outputs", **kwargs):
     total_iters = kwargs.pop("total_iters", 100)
     gan_bridge = kwargs.pop("gan_bridge", configs.GANBridgeConfig(checkpoint="fixture.pth"))
+    bridge_schedule = kwargs.pop(
+        "bridge_schedule",
+        configs.BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
+    )
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
         gan_bridge=gan_bridge,
+        bridge_schedule=bridge_schedule,
         aug=configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0),
         workflow="gan_bridge", total_iters=total_iters, device="cpu", output_dir=output_dir,
         **kwargs,
@@ -514,7 +519,10 @@ class BridgeTrainingTests(unittest.TestCase):
                 ratios = ((1, 0, 0, 0),) + ((0, 0, 0, 1),) * 4
                 cfg = bridge_config(
                     total_iters=10,
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=ratios),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=ratios,
+                        phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                     ema=configs.EMAConfig(alpha=0.5, start_steps=2),
                 )
                 trainer = make_trainer(cfg)
@@ -576,7 +584,10 @@ class BridgeTrainingTests(unittest.TestCase):
                 checkpoint="fixture.pth",
                 ir_real_rgb_teacher_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
             ),
-            bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=ratios),
+            bridge_schedule=configs.BridgeScheduleConfig(
+                phase_ratios=ratios,
+                phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+            ),
             ema=configs.EMAConfig(alpha=0.5, start_steps=2),
         )
         trainer = make_trainer(cfg)
@@ -636,7 +647,10 @@ class BridgeTrainingTests(unittest.TestCase):
                 row = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
                 cfg = bridge_config(
                     total_iters=10,
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+                        phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                     ema=configs.EMAConfig(alpha=0.5, start_steps=2),
                 )
                 trainer = make_trainer(cfg)
@@ -704,7 +718,10 @@ class BridgeTrainingTests(unittest.TestCase):
                         checkpoint="fixture.pth",
                         ir_gan_privileged_rgb_weights=(0.0, 0.0, 0.0, 0.0, 0.0),
                     ),
-                    bridge_schedule=configs.BridgeScheduleConfig(phase_ratios=((1, 0, 0, 0),) + (row,) * 4),
+                    bridge_schedule=configs.BridgeScheduleConfig(
+                        phase_ratios=((1, 0, 0, 0),) + (row,) * 4,
+                        phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+                    ),
                 )
                 trainer = make_trainer(cfg)
                 for step in range(4):
@@ -718,6 +735,63 @@ class BridgeTrainingTests(unittest.TestCase):
                 else:
                     self.assertEqual(logs["teacher_names"], "ir")
                     self.assertNotIn("loss_kd_cls_rgb_priv", logs)
+
+    def test_grad_accum_steps_averages_micro_batches_and_steps_once(self):
+        with self.assertRaises(ValueError):
+            bridge_config(grad_accum_steps=0)
+        with self.assertRaises(ValueError):
+            bridge_config(grad_accum_steps=True)
+
+        cfg = bridge_config(
+            total_iters=20,
+            grad_accum_steps=3,
+            ema=configs.EMAConfig(alpha=0.5, start_steps=0),
+        )
+        # Default batch_size=4 * grad_accum_steps=3 = 12 -> 0.016 * 12 / 16 = 0.012.
+        self.assertAlmostEqual(cfg.optimizer.base_lr, 0.012, places=6)
+
+        trainer = make_trainer(cfg)
+        trainer.lr_scheduler = StatefulLRScheduler()
+        with (
+            mock.patch.object(trainer.student, "raw", wraps=trainer.student.raw) as spy_raw,
+            mock.patch.object(trainer.optimizer, "step", wraps=trainer.optimizer.step) as spy_step,
+        ):
+            logs = trainer.train_one_iteration()
+
+        self.assertEqual(spy_raw.call_count, 3)
+        self.assertEqual(spy_step.call_count, 1)
+        self.assertEqual(trainer.lr_scheduler.steps, 1)
+        self.assertEqual(trainer.ema_updates, {"rgb": 1, "ir": 0})
+        self.assertEqual(logs["global_step"], 1)
+        self.assertTrue(logs["did_step"] if "did_step" in logs else True)
+
+        # Non-finite micro-batch aborts step cleanly and clears accumulated gradients.
+        bad_trainer = make_trainer(cfg)
+        bad_trainer.lr_scheduler = StatefulLRScheduler()
+        call_idx = {"n": 0}
+        orig_sup = bad_trainer.student.supervised_from_output
+
+        from dataclasses import replace
+
+        def fail_on_second(out, targets):
+            call_idx["n"] += 1
+            res = orig_sup(out, targets)
+            if call_idx["n"] == 2:
+                return replace(
+                    res,
+                    losses={k: v * float("nan") for k, v in res.losses.items()},
+                )
+            return res
+
+        with (
+            mock.patch.object(bad_trainer.student, "supervised_from_output", side_effect=fail_on_second),
+            mock.patch.object(bad_trainer.optimizer, "step", wraps=bad_trainer.optimizer.step) as spy_bad_step,
+        ):
+            bad_trainer.train_one_iteration()
+
+        self.assertEqual(spy_bad_step.call_count, 0)
+        self.assertEqual(bad_trainer.lr_scheduler.steps, 0)
+        self.assertIsNone(bad_trainer.student.adapter.weight.grad)
 
 
 if __name__ == "__main__":

@@ -29,11 +29,19 @@ class ConfigImportTests(unittest.TestCase):
                         raise ImportError('configuration imported detector package: ' + fullname)
 
             sys.meta_path.insert(0, BlockDetectorPackages())
-            from config import GANBridgeConfig, LossConfig, Phase, TrainingConfig
+            from config import BridgeScheduleConfig, GANBridgeConfig, LossConfig, Phase, TrainingConfig
             from configs.loss import LossConfig as DirectLossConfig
             assert LossConfig is DirectLossConfig
+            default_12k = TrainingConfig(
+                workflow='gan_bridge',
+                gan_bridge=GANBridgeConfig(checkpoint='G_A.pth'),
+            )
+            assert default_12k.total_iters == 12000
+            assert default_12k.bridge_schedule.phase_ends(default_12k.total_iters) == (2000, 4000, 7500, 10000, 12000)
+            assert default_12k.ema.start_steps == 1000
             config = TrainingConfig(
                 workflow='gan_bridge', total_iters=100,
+                bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
                 gan_bridge=GANBridgeConfig(checkpoint='G_A.pth'),
             )
             assert config.ema.start_steps == 10

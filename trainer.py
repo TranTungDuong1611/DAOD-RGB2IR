@@ -83,17 +83,6 @@ class CurriculumDomainAdaptationTrainer:
             initialized_teachers=self.initialized_teachers,
         )
 
-        # Data preparation: obtain one source batch with aligned student/teacher
-        # views, optional GT, and explicit sample identity.
-        data = self.data_flow.prepare(
-            source_domain=plan.source_domain,
-            appearance_domain=plan.appearance_domain,
-            use_gt=plan.use_gt,
-            student_alpha=plan.student_alpha,
-            teacher_alpha=plan.teacher_alpha,
-        )
-        targets = data["targets"]
-        sample_ids = data["sample_ids"]
         iteration_lr = float(self.optimizer.param_groups[0]["lr"])
         self.optimizer.zero_grad(set_to_none=True)
 
@@ -111,36 +100,7 @@ class CurriculumDomainAdaptationTrainer:
             for name in plan.initialize_teacher_names:
                 self.ema_updates[name] = 0
 
-        # Student forward: choose resize once and reuse this raw output for
-        # every applicable loss, avoiding a second student forward for KD.
-        resize_short_edge = self.student.select_training_resize_short_edge()
-        student_raw_kwargs = {
-            "sample_ids": sample_ids,
-        }
-        if resize_short_edge is not None:
-            student_raw_kwargs["resize_short_edge"] = resize_short_edge
-        student_output = self.student.raw(
-            data["student_images"], targets, **student_raw_kwargs
-        )
-        # Each iteration gets a fresh accumulator; the plan supplies phase weights.
-        losses = LossFlow(
-            uhl=self.config.loss.weight_uhl,
-            quality=self.config.loss.weight_quality,
-            deltas=self.config.loss.weight_deltas,
-            logits=self.config.loss.weight_logits,
-            sup_cls=self.config.loss.sup_weight_cls,
-            sup_box=self.config.loss.sup_weight_box,
-            sup_quality=self.config.loss.sup_weight_quality,
-        )
-        # Supervised contribution: use transformed GT only when this route and
-        # the effective phase weight request it.
-        if targets is not None and plan.use_gt and plan.supervised_weight > 0:
-            losses.supervised(
-                self.student, student_output, targets, phase_weight=plan.supervised_weight,
-            )
-
-        # Distillation contribution: use only enabled, initialized references.
-        # Each teacher consumes the paired view with the student's resize.
+        accum_steps = int(getattr(self.config, "grad_accum_steps", 1))
         use_feature_consistency = plan.feature_consistency_weight > 0 and callable(
             getattr(self.student.adapter, "prepare_color_consistency", None)
         )
@@ -149,77 +109,152 @@ class CurriculumDomainAdaptationTrainer:
             and plan.privileged_rgb_distill_weight > 0.0
             and plan.distill_weight > 0.0
         )
-        rgb_reference_output = None
         teacher_weights = plan.teacher_distill_weights or (1.0,) * len(plan.distillation)
         if len(teacher_weights) != len(plan.distillation):
             raise ValueError("teacher_distill_weights must match distillation entries")
-        for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
-            teacher = self._teacher_for_name(teacher_name)
-            teacher_output = fcos_models.forward_teacher(
-                teacher,
-                data["teacher_images"],
-                sample_ids=sample_ids,
-                resize_short_edge=resize_short_edge,
-            )
-            if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
-                rgb_reference_output = teacher_output
-            losses.distill(
-                self.student,
-                student_output,
-                teacher_output,
-                settings,
-                teacher_name=teacher_name,
-                phase_weight=plan.distill_weight * teacher_weight,
-            )
 
-        # The reference is pure RGB from the same source geometry. When RGB
-        # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse
-        # it; otherwise run one frozen reference pass and share it between
-        # privileged RGB KD and cross-domain feature consistency.
-        if use_feature_consistency or use_privileged_kd:
-            if rgb_reference_output is None:
-                rgb_reference_output = fcos_models.forward_teacher(
-                    self._teacher_for_name("rgb"),
-                    data["rgb_reference_images"],
+        valid_micro_batches = 0
+        has_nonfinite = False
+        total_loss_sum = 0.0
+        micro_logs_list = []
+
+        for _ in range(accum_steps):
+            # Data preparation: obtain one micro-batch with aligned student/teacher
+            # views, optional GT, and explicit sample identity.
+            data = self.data_flow.prepare(
+                source_domain=plan.source_domain,
+                appearance_domain=plan.appearance_domain,
+                use_gt=plan.use_gt,
+                student_alpha=plan.student_alpha,
+                teacher_alpha=plan.teacher_alpha,
+            )
+            targets = data["targets"]
+            sample_ids = data["sample_ids"]
+
+            # Student forward: choose resize once and reuse this raw output for
+            # every applicable loss, avoiding a second student forward for KD.
+            resize_short_edge = self.student.select_training_resize_short_edge()
+            student_raw_kwargs = {
+                "sample_ids": sample_ids,
+            }
+            if resize_short_edge is not None:
+                student_raw_kwargs["resize_short_edge"] = resize_short_edge
+            student_output = self.student.raw(
+                data["student_images"], targets, **student_raw_kwargs
+            )
+            # Each micro-batch gets a fresh accumulator; the plan supplies phase weights.
+            losses = LossFlow(
+                uhl=self.config.loss.weight_uhl,
+                quality=self.config.loss.weight_quality,
+                deltas=self.config.loss.weight_deltas,
+                logits=self.config.loss.weight_logits,
+                sup_cls=self.config.loss.sup_weight_cls,
+                sup_box=self.config.loss.sup_weight_box,
+                sup_quality=self.config.loss.sup_weight_quality,
+            )
+            # Supervised contribution: use transformed GT only when this route and
+            # the effective phase weight request it.
+            if targets is not None and plan.use_gt and plan.supervised_weight > 0:
+                losses.supervised(
+                    self.student, student_output, targets, phase_weight=plan.supervised_weight,
+                )
+
+            # Distillation contribution: use only enabled, initialized references.
+            # Each teacher consumes the paired view with the student's resize.
+            rgb_reference_output = None
+            for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
+                teacher = self._teacher_for_name(teacher_name)
+                teacher_output = fcos_models.forward_teacher(
+                    teacher,
+                    data["teacher_images"],
                     sample_ids=sample_ids,
                     resize_short_edge=resize_short_edge,
                 )
-            if use_privileged_kd:
+                if (use_feature_consistency or use_privileged_kd) and teacher_name == "rgb" and plan.teacher_alpha == 1.0:
+                    rgb_reference_output = teacher_output
                 losses.distill(
                     self.student,
                     student_output,
-                    rgb_reference_output,
-                    plan.privileged_rgb_distillation,
-                    teacher_name="rgb_priv",
-                    phase_weight=plan.distill_weight * plan.privileged_rgb_distill_weight,
+                    teacher_output,
+                    settings,
+                    teacher_name=teacher_name,
+                    phase_weight=plan.distill_weight * teacher_weight,
                 )
-            if use_feature_consistency:
-                losses.color_consistency(
-                    self.student,
-                    student_output,
-                    rgb_reference_output,
-                    weight=plan.feature_consistency_weight,
-                    levels=self.config.loss.color_consistency_levels,
-                    level_weights=self.config.loss.color_consistency_level_weights,
-                    assignment=self.config.loss.color_consistency_assignment,
-                    canonical_scale=self.config.loss.color_consistency_canonical_scale,
-                    grid_size=self.config.loss.color_consistency_grid_size,
-                    metric=self.config.loss.color_consistency_metric,
-                )
-        rgb_reference_output = None
 
-        # Preserve the existing optimizer eligibility rule, including a scalar
-        # fallback when this route produced no differentiable contributions.
-        total_loss = losses.total_loss
-        logs = losses.logs
+            # The reference is pure RGB from the same source geometry. When RGB
+            # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse
+            # it; otherwise run one frozen reference pass and share it between
+            # privileged RGB KD and cross-domain feature consistency.
+            if use_feature_consistency or use_privileged_kd:
+                if rgb_reference_output is None:
+                    rgb_reference_output = fcos_models.forward_teacher(
+                        self._teacher_for_name("rgb"),
+                        data["rgb_reference_images"],
+                        sample_ids=sample_ids,
+                        resize_short_edge=resize_short_edge,
+                    )
+                if use_privileged_kd:
+                    losses.distill(
+                        self.student,
+                        student_output,
+                        rgb_reference_output,
+                        plan.privileged_rgb_distillation,
+                        teacher_name="rgb_priv",
+                        phase_weight=plan.distill_weight * plan.privileged_rgb_distill_weight,
+                    )
+                if use_feature_consistency:
+                    losses.color_consistency(
+                        self.student,
+                        student_output,
+                        rgb_reference_output,
+                        weight=plan.feature_consistency_weight,
+                        levels=self.config.loss.color_consistency_levels,
+                        level_weights=self.config.loss.color_consistency_level_weights,
+                        assignment=self.config.loss.color_consistency_assignment,
+                        canonical_scale=self.config.loss.color_consistency_canonical_scale,
+                        grid_size=self.config.loss.color_consistency_grid_size,
+                        metric=self.config.loss.color_consistency_metric,
+                    )
+            rgb_reference_output = None
 
-        if total_loss is None:
-            total_loss = torch.zeros((), device=self.device)
+            micro_loss = losses.total_loss
+            if micro_loss is None:
+                micro_loss = torch.zeros((), device=self.device)
+            micro_loss_value = float(micro_loss.detach().item())
+            total_loss_sum += micro_loss_value
+            micro_logs_list.append(losses.logs)
+
+            if micro_loss.requires_grad:
+                if bool(torch.isfinite(micro_loss).item()):
+                    backward_loss = micro_loss if accum_steps == 1 else (micro_loss / accum_steps)
+                    backward_loss.backward()
+                    valid_micro_batches += 1
+                else:
+                    has_nonfinite = True
+                    break
+
+        if accum_steps == 1:
+            logs = micro_logs_list[0]
+            total_loss_value = total_loss_sum
+        else:
+            logs = {}
+            counts = defaultdict(int)
+            sums = defaultdict(float)
+            for item in micro_logs_list:
+                for key, value in item.items():
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        sums[key] += float(value)
+                        counts[key] += 1
+                    else:
+                        logs[key] = value
+            for key, total in sums.items():
+                logs[key] = total / counts[key]
+            total_loss_value = total_loss_sum / len(micro_logs_list)
+
         did_step = False
-        # Student update: backward, clipping, optimizer, and LR scheduling stay
-        # together and keep their original order within a successful step.
-        if total_loss.requires_grad and bool(torch.isfinite(total_loss).item()):
-            total_loss.backward()
+        # Student update: clipping, optimizer, and LR scheduling run once per
+        # effective batch after all micro-batch gradients are accumulated.
+        if valid_micro_batches > 0 and not has_nonfinite:
             if self.config.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(
                     self.student.parameters(), self.config.grad_clip
@@ -228,6 +263,8 @@ class CurriculumDomainAdaptationTrainer:
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()
             did_step = True
+        elif valid_micro_batches > 0:
+            self.optimizer.zero_grad(set_to_none=True)
 
         # Teacher update: follow an eligible student update with EMA only for
         # the teacher targeted by this route and enabled by the experiment.
@@ -243,7 +280,7 @@ class CurriculumDomainAdaptationTrainer:
 
         # Observation and progress: collect detached values after updates, then
         # advance the global step once and return the existing metric payload.
-        logs["total_loss"] = float(total_loss.detach().item())
+        logs["total_loss"] = total_loss_value
         logs["step_type"] = plan.step_name
         logs["phase"] = plan.phase.name
         logs["ema_initialized"] = float(self.ema_initialized)

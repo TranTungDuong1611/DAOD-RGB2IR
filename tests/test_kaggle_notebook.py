@@ -144,13 +144,19 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["blur_prob"], defaults.aug.blur_prob)
         self.assertEqual(SETTINGS["brightness_prob"], defaults.aug.brightness_prob)
         self.assertEqual(SETTINGS["contrast_prob"], defaults.aug.contrast_prob)
+        self.assertEqual(SETTINGS["strong_aug"], defaults.aug.strong_aug)
+        self.assertEqual(SETTINGS["strong_aug_erasing"], defaults.aug.strong_aug_erasing)
         self.assertEqual(SETTINGS["mic_prob"], defaults.aug.mic_prob)
         self.assertEqual(SETTINGS["mic_patch_size"], defaults.aug.mic_patch_size)
         self.assertEqual(SETTINGS["mic_mask_ratio"], defaults.aug.mic_mask_ratio)
         self.assertEqual(SETTINGS["lr_decay_start_fraction"], defaults.optimizer.cosine_decay_start_fraction)
         self.assertEqual(SETTINGS["min_lr_ratio"], defaults.optimizer.min_lr_ratio)
+        self.assertEqual(SETTINGS["backbone_lr_mult"], defaults.optimizer.backbone_lr_mult)
+        self.assertEqual(SETTINGS["trainable_backbone_layers"], defaults.model.trainable_backbone_layers)
         self.assertEqual(SETTINGS["total_iters"], defaults.total_iters)
+        self.assertEqual(SETTINGS["bridge_phase_fractions"], defaults.bridge_schedule.phase_fractions)
         self.assertEqual(SETTINGS["batch_size"], defaults.loader.train.batch_size)
+        self.assertEqual(SETTINGS["grad_accum_steps"], defaults.grad_accum_steps)
         self.assertEqual(SETTINGS["eval_batch_size"], defaults.loader.eval.batch_size)
         self.assertEqual(SETTINGS["eval_every"], defaults.eval_period)
         self.assertEqual(SETTINGS["log_interval"], defaults.log_interval)
@@ -233,13 +239,19 @@ assert cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
 assert cfg.aug.blur_prob == 0.25
 assert cfg.aug.brightness_prob == 0.5
 assert cfg.aug.contrast_prob == 0.5
+assert cfg.aug.strong_aug is False
+assert cfg.aug.strong_aug_erasing is True
 assert cfg.aug.mic_prob == 0.8
 assert cfg.aug.mic_patch_size == 32
 assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
 assert cfg.optimizer.min_lr_ratio == 0.25
-assert cfg.total_iters == 10000
+assert cfg.optimizer.backbone_lr_mult == 1.0
+assert cfg.model.trainable_backbone_layers == 3
+assert cfg.grad_accum_steps == 1
+assert cfg.total_iters == 12000
+assert cfg.bridge_schedule.phase_ends(cfg.total_iters) == (2000, 4000, 7500, 10000, 12000)
 assert cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
 assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
@@ -368,11 +380,16 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "blur_prob": 0.15,
             "brightness_prob": 0.4,
             "contrast_prob": 0.45,
+            "strong_aug": True,
+            "strong_aug_erasing": False,
             "mic_prob": 0.65,
             "mic_patch_size": 16,
             "mic_mask_ratio": 0.25,
+            "grad_accum_steps": 2,
+            "trainable_backbone_layers": 4,
             "lr_decay_start_fraction": 0.7,
             "min_lr_ratio": 0.2,
+            "backbone_lr_mult": 0.25,
             "bridge_ratios": ((10, 0, 0, 0), (5, 3, 2, 0), (3, 3, 3, 1), (2, 2, 4, 2), (2, 1, 3, 4)),
             "bridge_phase_fractions": (0.1, 0.3, 0.5, 0.7, 1.0),
             "bridge_source_sup_weight": 0.75,
@@ -408,11 +425,17 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.aug.blur_prob, 0.15)
         self.assertEqual(cfg.aug.brightness_prob, 0.4)
         self.assertEqual(cfg.aug.contrast_prob, 0.45)
+        self.assertTrue(cfg.aug.strong_aug)
+        self.assertFalse(cfg.aug.strong_aug_erasing)
         self.assertEqual(cfg.aug.mic_prob, 0.65)
         self.assertEqual(cfg.aug.mic_patch_size, 16)
         self.assertEqual(cfg.aug.mic_mask_ratio, 0.25)
+        self.assertEqual(cfg.grad_accum_steps, 2)
+        self.assertEqual(cfg.model.trainable_backbone_layers, 4)
         self.assertEqual(cfg.optimizer.cosine_decay_start_fraction, 0.7)
         self.assertEqual(cfg.optimizer.min_lr_ratio, 0.2)
+        self.assertEqual(cfg.optimizer.backbone_lr_mult, 0.25)
+        self.assertAlmostEqual(cfg.optimizer.base_lr, 0.008, places=6)
         self.assertEqual(cfg.bridge_schedule.phase_fractions, (0.1, 0.3, 0.5, 0.7, 1.0))
         self.assertEqual(cfg.gan_bridge.source_sup_weight, 0.75)
         self.assertEqual(cfg.gan_bridge.ir_real_rgb_teacher_weights, (0.0, 0.0, 0.45, 0.35, 0.25))

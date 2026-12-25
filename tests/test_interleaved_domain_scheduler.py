@@ -52,8 +52,16 @@ class DomainRatioSamplerTests(unittest.TestCase):
 
 class BridgeDomainSchedulerTests(unittest.TestCase):
     def build_scheduler(self, total_iters=100, **kwargs):
+        kwargs.setdefault("phase_fractions", (0.2, 0.4, 0.6, 0.8, 1.0))
         config = config_module.BridgeScheduleConfig(**kwargs)
         return scheduler_module.BridgeDomainScheduler(config, total_iters)
+
+    def test_default_12k_bridge_schedule_uses_2k_2k_3500_2500_2k(self):
+        cfg = config_module.BridgeScheduleConfig()
+        ends = cfg.phase_ends(12000)
+        self.assertEqual(ends, (2000, 4000, 7500, 10000, 12000))
+        lengths = tuple(ends[i] - (0 if i == 0 else ends[i - 1]) for i in range(5))
+        self.assertEqual(lengths, (2000, 2000, 3500, 2500, 2000))
 
     def test_five_stages_mix_all_four_domains_at_the_requested_ratios(self):
         schedule = self.build_scheduler()

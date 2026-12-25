@@ -94,9 +94,84 @@ class OptimizationTests(unittest.TestCase):
             {"min_lr_ratio": 0.0},
             {"min_lr_ratio": 1.2},
             {"min_lr_ratio": float("nan")},
+            {"backbone_lr_mult": 0.0},
+            {"backbone_lr_mult": -0.2},
+            {"backbone_lr_mult": float("nan")},
+            {"backbone_lr_mult": float("inf")},
+            {"backbone_lr_mult": True},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 OptimizerConfig(**kwargs)
+
+    def test_backbone_lr_mult_splits_only_backbone_body_and_tracks_cosine_schedule(self):
+        class _FakeBackbone(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.body = nn.Linear(2, 2)
+                self.fpn = nn.Linear(2, 2)
+
+        class _FakeDetector(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.backbone = _FakeBackbone()
+                self.head = nn.Linear(2, 1)
+
+        class _FakeWrapper(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.adapter = nn.Module()
+                self.adapter.detector = _FakeDetector()
+
+        model = _FakeWrapper()
+
+        # Default backbone_lr_mult == 1.0 keeps a single param group.
+        cfg_default = self._config(base_lr=0.004, backbone_lr_mult=1.0)
+        opt_default = build_optimizer(model, cfg_default)
+        self.assertEqual(len(opt_default.param_groups), 1)
+        self.assertAlmostEqual(opt_default.param_groups[0]["lr"], 0.004, places=8)
+
+        # Differential LR splits FPN+head (group 0) vs backbone.body (group 1).
+        cfg_diff = self._config(
+            total_iters=10,
+            base_lr=1.0,
+            warmup_iters=2,
+            warmup_factor=0.1,
+            cosine_decay_start_fraction=0.6,
+            min_lr_ratio=0.25,
+            backbone_lr_mult=0.25,
+        )
+        opt_diff = build_optimizer(model, cfg_diff)
+        self.assertEqual(len(opt_diff.param_groups), 2)
+        self.assertAlmostEqual(opt_diff.param_groups[0]["lr"], 1.0, places=8)
+        self.assertAlmostEqual(opt_diff.param_groups[1]["lr"], 0.25, places=8)
+
+        body_ids = {id(p) for p in model.adapter.detector.backbone.body.parameters()}
+        other_ids = {
+            id(p)
+            for p in (
+                *model.adapter.detector.backbone.fpn.parameters(),
+                *model.adapter.detector.head.parameters(),
+            )
+        }
+        self.assertEqual({id(p) for p in opt_diff.param_groups[0]["params"]}, other_ids)
+        self.assertEqual({id(p) for p in opt_diff.param_groups[1]["params"]}, body_ids)
+
+        scheduler = build_lr_scheduler(opt_diff, cfg_diff)
+        for _ in range(10):
+            self.assertAlmostEqual(
+                opt_diff.param_groups[1]["lr"],
+                0.25 * opt_diff.param_groups[0]["lr"],
+                places=6,
+            )
+            opt_diff.step()
+            scheduler.step()
+
+        # Fully frozen backbone.body gracefully omits the empty group.
+        for p in model.adapter.detector.backbone.body.parameters():
+            p.requires_grad_(False)
+        opt_frozen = build_optimizer(model, cfg_diff)
+        self.assertEqual(len(opt_frozen.param_groups), 1)
+        self.assertEqual({id(p) for p in opt_frozen.param_groups[0]["params"]}, other_ids)
 
     def test_scheduler_state_roundtrip_restores_iteration(self):
         config = self._config(

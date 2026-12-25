@@ -92,7 +92,13 @@ class RouteDataFlow:
                         geometric_images, (student_alpha, teacher_alpha),
                     )
                 )
-            student_images = self.augmentor.apply_photometric_aug(student_images)
+            if self.augmentor.cfg.strong_aug:
+                student_images = self.augmentor.apply_strong_aug(
+                    student_images,
+                    include_erasing=self.augmentor.cfg.strong_aug_erasing,
+                )
+            else:
+                student_images = self.augmentor.apply_photometric_aug(student_images)
             # Publish one prepared batch for forward/loss execution. The caller's
             # supervision flag controls whether its transformed GT is exposed.
             return {
@@ -109,7 +115,17 @@ class RouteDataFlow:
             images, sample_ids = self._unpack_ir_batch(next(self._ir_iter))
             geometric_images, _, _ = self.augmentor.apply_weak_aug(images)
             teacher_images = geometric_images.clone()
-            student_images = self.augmentor.apply_photometric_aug(geometric_images)
+            if self.augmentor.cfg.strong_aug:
+                # Skip RandomErasing on ir_real when Small-Patch MIC is already masking it.
+                student_images = self.augmentor.apply_strong_aug(
+                    geometric_images,
+                    include_erasing=(
+                        self.augmentor.cfg.strong_aug_erasing
+                        and self.augmentor.cfg.mic_prob <= 0.0
+                    ),
+                )
+            else:
+                student_images = self.augmentor.apply_photometric_aug(geometric_images)
             student_images = self.augmentor.apply_mic_mask(student_images)
             # Publish aligned target views and identity without supervised GT.
             # The model keeps the baseline detector's existing forward interface.

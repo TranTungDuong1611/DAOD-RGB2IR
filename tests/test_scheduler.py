@@ -53,7 +53,7 @@ class SchedulerTests(unittest.TestCase):
         )
 
     def test_phase4_default_budget_has_four_hundred_rgb_steps(self):
-        scheduler = CurriculumScheduler(TrainingConfig(device="cpu"))
+        scheduler = CurriculumScheduler(TrainingConfig(total_iters=10000, device="cpu"))
         steps = [scheduler.get_next_step(step) for step in range(8000, 10000)]
         self.assertEqual(steps.count("p4_rgb_supervised"), 400)
         self.assertEqual(steps.count("p4_ir_focus"), 1600)
