@@ -31,6 +31,7 @@ class StepPlan:
     teacher_distill_weights: tuple[float, ...] = ()
     privileged_rgb_distillation: DistillationSettings | None = None
     privileged_rgb_distill_weight: float = 0.0
+    rgb_teacher_sgd: bool = False
 
     @property
     def color_consistency(self) -> bool:
@@ -42,6 +43,7 @@ class StepPlan:
         did_step: bool,
         ema_initialized: bool,
         initialized_teachers=None,
+        did_rgb_teacher_step: bool | None = None,
     ) -> dict:
         """Keep bridge diagnostics aligned with the decisions actually executed."""
         if self.bridge_stage is None:
@@ -55,6 +57,11 @@ class StepPlan:
             did_step
             and self.ema_target is not None
             and self.ema_target in ready_teachers
+        )
+        rgb_sgd_active = (
+            (did_step if did_rgb_teacher_step is None else did_rgb_teacher_step)
+            and self.rgb_teacher_sgd
+            and "rgb" in ready_teachers
         )
         active_teacher_names = self.teacher_names
         if self.privileged_rgb_distill_weight > 0.0 and self.privileged_rgb_distillation is not None:
@@ -70,6 +77,7 @@ class StepPlan:
                 else "none"
             ),
             "ema_target": self.ema_target if ema_active else "none",
+            "rgb_teacher_sgd": rgb_sgd_active,
             "supervised_weight": self.supervised_weight if self.use_gt else 0.0,
             "distill_weight": self.distill_weight,
             "feature_consistency_weight": self.feature_consistency_weight,
@@ -255,10 +263,22 @@ def resolve_step(
         elif student_alpha is not None and student_alpha < 1.0:
             feature_consistency_weight = config.loss.color_consistency_weight
 
+    rgb_teacher_sgd = False
     if config.workflow == "gan_bridge" and stage == 0:
         ema_target = "rgb" if "rgb" in ready_after else None
     else:
         ema_target = route.ema_target if teachers_ready and route.ema_target in teacher_names else None
+        if (
+            config.workflow == "gan_bridge"
+            and config.gan_bridge.rgb_teacher_update_mode == "sgd"
+            and teachers_ready
+        ):
+            # After Stage 1, stop pulling rgb_teacher toward the IR-adapting student
+            # via EMA; update it strictly via supervised SGD on labeled rgb batches.
+            if ema_target == "rgb":
+                ema_target = None
+            if "rgb" in configured_names and domain == "rgb" and route.use_gt:
+                rgb_teacher_sgd = True
 
     return StepPlan(
         step_name=step_name,
@@ -281,4 +301,5 @@ def resolve_step(
         teacher_distill_weights=teacher_distill_weights,
         privileged_rgb_distillation=privileged_rgb_distillation,
         privileged_rgb_distill_weight=privileged_rgb_distill_weight,
+        rgb_teacher_sgd=rgb_teacher_sgd,
     )

@@ -56,12 +56,12 @@ class BridgeDomainSchedulerTests(unittest.TestCase):
         config = config_module.BridgeScheduleConfig(**kwargs)
         return scheduler_module.BridgeDomainScheduler(config, total_iters)
 
-    def test_default_12k_bridge_schedule_uses_2k_2k_3500_2500_2k(self):
+    def test_default_11k_bridge_schedule_uses_1500_2k_2500_3k_2k(self):
         cfg = config_module.BridgeScheduleConfig()
-        ends = cfg.phase_ends(12000)
-        self.assertEqual(ends, (2000, 4000, 7500, 10000, 12000))
+        ends = cfg.phase_ends(11000)
+        self.assertEqual(ends, (1500, 3500, 6000, 9000, 11000))
         lengths = tuple(ends[i] - (0 if i == 0 else ends[i - 1]) for i in range(5))
-        self.assertEqual(lengths, (2000, 2000, 3500, 2500, 2000))
+        self.assertEqual(lengths, (1500, 2000, 2500, 3000, 2000))
 
     def test_five_stages_mix_all_four_domains_at_the_requested_ratios(self):
         schedule = self.build_scheduler()

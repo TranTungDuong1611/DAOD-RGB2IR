@@ -24,15 +24,22 @@ def save_checkpoint(trainer, filename: str) -> None:
         "rgb_teacher": None if trainer.rgb_teacher is None else trainer.rgb_teacher.state_dict(),
         "ir_teacher": None if trainer.ir_teacher is None else trainer.ir_teacher.state_dict(),
         "optimizer": trainer.optimizer.state_dict(),
+        "rgb_teacher_optimizer": (
+            None
+            if getattr(trainer, "rgb_teacher_optimizer", None) is None
+            else trainer.rgb_teacher_optimizer.state_dict()
+        ),
         "scheduler": trainer.scheduler.state_dict(),
         "lr_scheduler": None if trainer.lr_scheduler is None else trainer.lr_scheduler.state_dict(),
         "global_step": trainer.global_step,
         "best_map": trainer.best_map,
         "best_rgb_map": trainer.best_rgb_map,
         "best_ir_teacher_map": trainer.best_ir_teacher_map,
+        "best_rgb_teacher_map": getattr(trainer, "best_rgb_teacher_map", -1.0),
         "ema_initialized": trainer.ema_initialized,
         "initialized_teachers": sorted(trainer.initialized_teachers),
         "ema_updates": dict(trainer.ema_updates),
+        "rgb_teacher_sgd_updates": int(getattr(trainer, "rgb_teacher_sgd_updates", 0)),
         "evaluation": None if evaluator is None else evaluator.state_dict(),
     }
     torch.save(payload, path)
@@ -48,6 +55,9 @@ def load_checkpoint(trainer, path: str) -> None:
         if teacher is not None:
             teacher.load_state_dict(checkpoint[name])
     trainer.optimizer.load_state_dict(checkpoint["optimizer"])
+    rgb_teacher_opt_state = checkpoint.get("rgb_teacher_optimizer")
+    if getattr(trainer, "rgb_teacher_optimizer", None) is not None and rgb_teacher_opt_state is not None:
+        trainer.rgb_teacher_optimizer.load_state_dict(rgb_teacher_opt_state)
     trainer.scheduler.load_state_dict(checkpoint["scheduler"])
     if trainer.lr_scheduler is not None:
         trainer.lr_scheduler.load_state_dict(checkpoint["lr_scheduler"])
@@ -67,6 +77,8 @@ def load_checkpoint(trainer, path: str) -> None:
     trainer.best_rgb_map = max(float(checkpoint.get("best_rgb_map", -1.0)),
                                float(evaluator_state.pop("best_rgb_map", -1.0)))
     trainer.best_ir_teacher_map = float(checkpoint.get("best_ir_teacher_map", -1.0))
+    trainer.best_rgb_teacher_map = float(checkpoint.get("best_rgb_teacher_map", -1.0))
+    trainer.rgb_teacher_sgd_updates = int(checkpoint.get("rgb_teacher_sgd_updates", 0))
     if trainer.evaluator is not None:
         trainer.evaluator.load_state_dict(evaluator_state)
     trainer.global_step = int(checkpoint.get("global_step", 0))

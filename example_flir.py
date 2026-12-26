@@ -96,6 +96,8 @@ def build_training_config(args) -> TrainingConfig:
             ir_real_rgb_teacher_weights=tuple(args.bridge_ir_real_rgb_weights),
             inter_privileged_rgb_weights=tuple(args.bridge_inter_privileged_rgb_weights),
             ir_gan_privileged_rgb_weights=tuple(args.bridge_ir_gan_privileged_rgb_weights),
+            rgb_teacher_update_mode=args.bridge_rgb_teacher_update_mode,
+            rgb_teacher_lr_mult=args.bridge_rgb_teacher_lr_mult,
         ),
         optimizer=OptimizerConfig(
             base_lr=args.lr,
@@ -180,7 +182,8 @@ def main(args) -> None:
     device = torch.device(config.device)
     logger.info(
         "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d "
-        "batch=%dx%d lr=%g backbone_lr_mult=%g trainable_layers=%d strong_aug=%s(erasing=%s)",
+        "batch=%dx%d lr=%g backbone_lr_mult=%g trainable_layers=%d strong_aug=%s(erasing=%s) "
+        "rgb_teacher=%s(lr_mult=%g)",
         config.workflow,
         config.teacher_mode,
         config.model.classification_init_mode.value,
@@ -194,6 +197,8 @@ def main(args) -> None:
         config.model.trainable_backbone_layers,
         config.aug.strong_aug,
         config.aug.strong_aug_erasing,
+        config.gan_bridge.rgb_teacher_update_mode,
+        config.gan_bridge.rgb_teacher_lr_mult,
     )
     logger.info(
         "Intermediate domain: %s (%s)",
@@ -406,6 +411,18 @@ def parse_args(argv=None):
         "--bridge-ir-gan-privileged-rgb-weights", type=float, nargs=5,
         default=defaults.gan_bridge.ir_gan_privileged_rgb_weights,
         help="Privileged RGB teacher KD convex share on ir_gan views per stage (0 disables; IR gets 1-w)",
+    )
+    parser.add_argument(
+        "--bridge-rgb-teacher-update-mode",
+        choices=("ema", "sgd"),
+        default=defaults.gan_bridge.rgb_teacher_update_mode,
+        help="How rgb_teacher updates after Stage 1: 'ema' from student or decoupled supervised 'sgd' on rgb",
+    )
+    parser.add_argument(
+        "--bridge-rgb-teacher-lr-mult",
+        type=float,
+        default=defaults.gan_bridge.rgb_teacher_lr_mult,
+        help="LR multiplier relative to student LR when --bridge-rgb-teacher-update-mode=sgd",
     )
     parser.add_argument(
         "--phase4-rgb-ratio", type=float, default=defaults.curriculum.phase4_rgb_sampling_ratio,

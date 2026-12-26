@@ -138,6 +138,9 @@ class BridgeTrainingTests(unittest.TestCase):
         with mock.patch("models.fcos_models.build_fcos_model", return_value=student):
             trainer.student, trainer.rgb_teacher, trainer.ir_teacher = build_fcos_trio(config)
         trainer.optimizer = torch.optim.SGD(student.parameters(), lr=0.001)
+        trainer.rgb_teacher_optimizer = torch.optim.SGD(
+            [p for p in trainer.rgb_teacher.parameters() if p.requires_grad], lr=0.0005
+        )
         # Jump to stage 3 via real scheduler state; the lifecycle flags represent
         # an already warmed student, allowing a short real-FCOS smoke test.
         for step in range(40):
@@ -149,8 +152,19 @@ class BridgeTrainingTests(unittest.TestCase):
             item = trainer.train_one_iteration()
             seen.add(item["domain"])
             self.assertTrue(torch.isfinite(torch.tensor(item["total_loss"])))
-            self.assertGreater(item["kd_selected_count_" + item["ema_target"]], 0)
+            expected_kd_teacher = "rgb" if item["domain"] == "rgb" else "ir"
+            self.assertGreater(item["kd_selected_count_" + expected_kd_teacher], 0)
+            if item["domain"] == "rgb":
+                self.assertTrue(item["rgb_teacher_sgd"])
+                self.assertIn("rgb_teacher_sup_loss", item)
+                self.assertEqual(item["ema_target"], "none")
+            else:
+                self.assertFalse(item["rgb_teacher_sgd"])
+                self.assertEqual(item["ema_target"], "ir")
+            self.assertFalse(trainer.rgb_teacher.training)
+            self.assertTrue(all(p.grad is None for p in trainer.rgb_teacher.parameters()))
         self.assertEqual(seen, {"rgb", "saga", "ir_gan", "ir_real"})
+        self.assertGreater(trainer.rgb_teacher_sgd_updates, 0)
 
     def test_failed_training_preserves_the_last_completed_checkpoint(self):
         from example_flir import main, parse_args
@@ -278,7 +292,12 @@ class BridgeTrainingTests(unittest.TestCase):
         self.assertIn(f"EMA: {item['ema_target']}", message)
 
     def test_all_five_stages_train_and_keep_gt_on_source_derived_domains(self):
-        trainer = make_trainer(bridge_config())
+        trainer = make_trainer(bridge_config(
+            gan_bridge=configs.GANBridgeConfig(
+                checkpoint="fixture.pth",
+                rgb_teacher_update_mode="ema",
+            )
+        ))
         logs = []
         for iteration in range(100):
             before = trainer.student.adapter.weight.detach().clone()
@@ -792,6 +811,99 @@ class BridgeTrainingTests(unittest.TestCase):
         self.assertEqual(spy_bad_step.call_count, 0)
         self.assertEqual(bad_trainer.lr_scheduler.steps, 0)
         self.assertIsNone(bad_trainer.student.adapter.weight.grad)
+
+    def test_decoupled_sgd_rgb_teacher_trains_only_on_rgb_syncs_lr_and_resumes(self):
+        from example_flir import build_training_config, parse_args
+        from optimization import build_lr_scheduler
+
+        for bad in (
+            {"rgb_teacher_update_mode": "invalid"},
+            {"rgb_teacher_lr_mult": 0.0},
+            {"rgb_teacher_lr_mult": -0.5},
+            {"rgb_teacher_lr_mult": float("nan")},
+            {"rgb_teacher_lr_mult": True},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                configs.GANBridgeConfig(**bad)
+
+        argv = [
+            "--data_root", "synthetic", "--workflow", "gan_bridge", "--gan-weights", "G_A.pth",
+            "--bridge-rgb-teacher-update-mode", "sgd",
+            "--bridge-rgb-teacher-lr-mult", "0.25",
+        ]
+        cli_cfg = build_training_config(parse_args(argv))
+        self.assertEqual(cli_cfg.gan_bridge.rgb_teacher_update_mode, "sgd")
+        self.assertEqual(cli_cfg.gan_bridge.rgb_teacher_lr_mult, 0.25)
+
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = bridge_config(
+                directory,
+                total_iters=100,
+                gan_bridge=configs.GANBridgeConfig(
+                    checkpoint="fixture.pth",
+                    rgb_teacher_update_mode="sgd",
+                    rgb_teacher_lr_mult=0.5,
+                ),
+            )
+            trainer = make_trainer(cfg)
+            trainer.lr_scheduler = build_lr_scheduler(trainer.optimizer, cfg)
+            self.assertTrue(trainer.rgb_teacher.adapter.weight.requires_grad)
+            self.assertFalse(trainer.ir_teacher.adapter.weight.requires_grad)
+            self.assertIsNotNone(trainer.rgb_teacher_optimizer)
+
+            # Stage 1 (steps 0..19): RGB EMA during 10..19, zero SGD updates.
+            for _ in range(20):
+                item = trainer.train_one_iteration()
+                self.assertFalse(item["rgb_teacher_sgd"])
+            self.assertEqual(trainer.ema_updates, {"rgb": 10, "ir": 0})
+            self.assertEqual(trainer.rgb_teacher_sgd_updates, 0)
+
+            # Stage 2..3 (steps 20..52): rgb_teacher updates ONLY on rgb steps via SGD
+            # (never EMA), stays frozen on saga/ir_gan/ir_real, and mirrors student LR * 0.5.
+            rgb_steps = 0
+            for _ in range(33):
+                ir_was_initialized = "ir" in trainer.initialized_teachers
+                rgb_before = trainer.rgb_teacher.adapter.weight.detach().clone()
+                ir_before = trainer.ir_teacher.adapter.weight.detach().clone()
+                item = trainer.train_one_iteration()
+                if item["domain"] == "rgb":
+                    rgb_steps += 1
+                    self.assertTrue(item["rgb_teacher_sgd"])
+                    self.assertEqual(item["ema_target"], "none")
+                    self.assertAlmostEqual(item["rgb_teacher_lr"], item["lr"] * 0.5, places=8)
+                    self.assertGreater(item["rgb_teacher_sup_loss"], 0.0)
+                    self.assertFalse(torch.equal(trainer.rgb_teacher.adapter.weight, rgb_before))
+                    if ir_was_initialized:
+                        self.assertTrue(torch.equal(trainer.ir_teacher.adapter.weight, ir_before))
+                    else:
+                        # First step of Stage 2 initializes ir_teacher from pre-SGD smoothed rgb_teacher.
+                        self.assertTrue(torch.equal(trainer.ir_teacher.adapter.weight, rgb_before))
+                elif item["domain"] == "saga" and item["bridge_stage"] == 2:
+                    self.assertFalse(item["rgb_teacher_sgd"])
+                    self.assertEqual(item["ema_target"], "none")
+                    self.assertTrue(torch.equal(trainer.rgb_teacher.adapter.weight, rgb_before))
+                    self.assertTrue(torch.equal(trainer.ir_teacher.adapter.weight, ir_before))
+                else:
+                    self.assertFalse(item["rgb_teacher_sgd"])
+                    self.assertEqual(item["ema_target"], "ir")
+                    self.assertTrue(torch.equal(trainer.rgb_teacher.adapter.weight, rgb_before))
+                    self.assertFalse(torch.equal(trainer.ir_teacher.adapter.weight, ir_before))
+                self.assertIsNone(trainer.rgb_teacher.adapter.weight.grad)
+                self.assertFalse(trainer.rgb_teacher.training)
+
+            self.assertEqual(trainer.ema_updates["rgb"], 10)
+            self.assertEqual(trainer.rgb_teacher_sgd_updates, rgb_steps)
+            self.assertGreater(rgb_steps, 0)
+
+            # Checkpoint saves and restores rgb_teacher_optimizer momentum + SGD counter.
+            trainer.save_checkpoint("decoupled.pth")
+            resumed = make_trainer(cfg)
+            resumed.lr_scheduler = build_lr_scheduler(resumed.optimizer, cfg)
+            resumed.load_checkpoint(str(Path(directory) / "decoupled.pth"))
+            self.assertEqual(resumed.rgb_teacher_sgd_updates, rgb_steps)
+            self.assertEqual(resumed.ema_updates["rgb"], 10)
+            self.assertIn("momentum_buffer", next(iter(resumed.rgb_teacher_optimizer.state.values())))
+            self.assertTrue(torch.equal(resumed.rgb_teacher.adapter.weight, trainer.rgb_teacher.adapter.weight))
 
 
 if __name__ == "__main__":

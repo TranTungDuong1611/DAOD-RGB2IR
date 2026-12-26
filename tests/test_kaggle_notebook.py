@@ -135,6 +135,14 @@ class KaggleNotebookTests(unittest.TestCase):
             SETTINGS["bridge_ir_gan_privileged_rgb_weights"],
             defaults.gan_bridge.ir_gan_privileged_rgb_weights,
         )
+        self.assertEqual(
+            SETTINGS["bridge_rgb_teacher_update_mode"],
+            defaults.gan_bridge.rgb_teacher_update_mode,
+        )
+        self.assertEqual(
+            SETTINGS["bridge_rgb_teacher_lr_mult"],
+            defaults.gan_bridge.rgb_teacher_lr_mult,
+        )
         self.assertEqual(SETTINGS["eval_model_key"], "all")
         self.assertEqual(SETTINGS["center_sampling_radius"], defaults.model.center_sampling_radius)
         self.assertEqual(SETTINGS["sup_box_loss_type"], defaults.loss.sup_box_loss_type)
@@ -221,6 +229,8 @@ assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
 assert cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.4, 0.3)
 assert cfg.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.3, 0.2)
 assert cfg.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.3, 0.2, 0.1)
+assert cfg.gan_bridge.rgb_teacher_update_mode == "sgd"
+assert cfg.gan_bridge.rgb_teacher_lr_mult == 0.5
 assert ns["SETTINGS"]["eval_model_key"] == "all"
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
 assert cfg.loss.color_consistency_weight == 0.5
@@ -250,8 +260,9 @@ assert cfg.optimizer.min_lr_ratio == 0.25
 assert cfg.optimizer.backbone_lr_mult == 1.0
 assert cfg.model.trainable_backbone_layers == 3
 assert cfg.grad_accum_steps == 1
-assert cfg.total_iters == 12000
-assert cfg.bridge_schedule.phase_ends(cfg.total_iters) == (2000, 4000, 7500, 10000, 12000)
+assert cfg.total_iters == 11000
+assert cfg.log_interval == 53
+assert cfg.bridge_schedule.phase_ends(cfg.total_iters) == (1500, 3500, 6000, 9000, 11000)
 assert cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
 assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
@@ -399,6 +410,8 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "bridge_ir_real_rgb_weights": (0.0, 0.0, 0.45, 0.35, 0.25),
             "bridge_inter_privileged_rgb_weights": (0.0, 0.0, 0.35, 0.25, 0.15),
             "bridge_ir_gan_privileged_rgb_weights": (0.0, 0.3, 0.2, 0.1, 0.05),
+            "bridge_rgb_teacher_update_mode": "ema",
+            "bridge_rgb_teacher_lr_mult": 0.75,
         })
         cfg = build_training_config(args)
         self.assertEqual(cfg.workflow, "gan_bridge")
@@ -441,6 +454,8 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.gan_bridge.ir_real_rgb_teacher_weights, (0.0, 0.0, 0.45, 0.35, 0.25))
         self.assertEqual(cfg.gan_bridge.inter_privileged_rgb_weights, (0.0, 0.0, 0.35, 0.25, 0.15))
         self.assertEqual(cfg.gan_bridge.ir_gan_privileged_rgb_weights, (0.0, 0.3, 0.2, 0.1, 0.05))
+        self.assertEqual(cfg.gan_bridge.rgb_teacher_update_mode, "ema")
+        self.assertEqual(cfg.gan_bridge.rgb_teacher_lr_mult, 0.75)
 
     def test_save_bridge_preview_renders_three_columns_and_restores_rng(self):
         from models.cyclegan_generator import CycleGANGenerator
@@ -574,6 +589,51 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             self.assertEqual(
                 recorded,
                 [("best_ir_teacher.pth", "all", "coco_ir_best_ir_teacher_all.json")],
+            )
+
+    def test_eval_rgb_teacher_cell_evaluates_rgb_teacher_on_rgb_domain(self):
+        import evaluate_coco
+        import notebook_support
+
+        rgb_eval_cells = [
+            _cell_text(cell)
+            for cell in self.notebook["cells"]
+            if cell["metadata"].get("flir_role") == "eval_rgb_teacher"
+        ]
+        self.assertEqual(len(rgb_eval_cells), 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            out_dir.mkdir()
+            (out_dir / "best_ir_teacher.pth").touch()
+            (out_dir / "final_model.pth").touch()
+
+            recorded = []
+
+            def fake_evaluate(args):
+                recorded.append((Path(args.checkpoint).name, args.domain, args.model_key, Path(args.output).name))
+                return {"AP": 0.35, "AP50": 0.65}
+
+            ns = {
+                "SETTINGS": {
+                    "output_dir": str(out_dir),
+                    "data_root": str(Path(tmp) / "flir"),
+                    "eval_batch_size": 4,
+                    "workers": 0,
+                    "device": "cpu",
+                    "eval_checkpoint": None,
+                },
+                "notebook_support": notebook_support,
+            }
+            with mock.patch.object(evaluate_coco, "evaluate", side_effect=fake_evaluate):
+                exec(compile(rgb_eval_cells[0], "<eval_rgb_teacher_cell>", "exec"), ns)
+
+            self.assertEqual(
+                recorded,
+                [
+                    ("best_ir_teacher.pth", "rgb", "rgb_teacher", "coco_rgb_best_ir_teacher_rgb_teacher.json"),
+                    ("final_model.pth", "rgb", "rgb_teacher", "coco_rgb_final_model_rgb_teacher.json"),
+                ],
             )
 
 

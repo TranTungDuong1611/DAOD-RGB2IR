@@ -152,7 +152,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_12k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_decoupled_rgb_11k",
         "total_iters": defaults.total_iters,
         "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
@@ -182,6 +182,8 @@ def build_default_settings(project_root=None):
         "bridge_ir_real_rgb_weights": defaults.gan_bridge.ir_real_rgb_teacher_weights,
         "bridge_inter_privileged_rgb_weights": defaults.gan_bridge.inter_privileged_rgb_weights,
         "bridge_ir_gan_privileged_rgb_weights": defaults.gan_bridge.ir_gan_privileged_rgb_weights,
+        "bridge_rgb_teacher_update_mode": defaults.gan_bridge.rgb_teacher_update_mode,
+        "bridge_rgb_teacher_lr_mult": defaults.gan_bridge.rgb_teacher_lr_mult,
         "center_sampling_radius": defaults.model.center_sampling_radius,
         "sup_box_loss_type": defaults.loss.sup_box_loss_type,
         "kd_class_balance_share": defaults.distill.class_balance_min_share,
@@ -299,28 +301,28 @@ def build_notebook(project_root, output_path=None):
     manifest = {name: {k: v for k, v in item.items() if k != "source"} for name, item in sources.items()}
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Pure RandomMono/CLAHE/Bézier + P3-P5 Feature Consistency (12k)
+        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + Decoupled RGB Teacher (11k)
 
         Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
-        and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU**,
+        and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU T4 x2**,
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/privileged-rgb-kd`.
+        Branch: `feat/decoupled-rgb-teacher`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
-        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 12,000 iterations):**
-          Stage 1 `10:0:0:0` (`2.0k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`3.5k`) → Stage 4 `2:2:4:2` (`2.5k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `2000 / 4000 / 7500 / 10000 / 12000`.
-        - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
+        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 11,000 iterations):**
+          Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`2.5k`) → Stage 4 `2:2:4:2` (`3.0k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `1500 / 3500 / 6000 / 9000 / 11000`.
+        - **Decoupled Pure-RGB Teacher (`bridge_rgb_teacher_update_mode="sgd"`, `lr_mult=0.5`):**
+          in Stage 1 (`0..1500`), `T_rgb` seeds from `student` at `step=750` and smooths via pure-RGB EMA; at Stage 2 (`step=1500`), `T_ir` initializes from `T_rgb`, and from Stage 2–5 `T_rgb` stops receiving student EMA and instead trains strictly via supervised RGB SGD on labeled `rgb` batches while `T_ir` receives EMA from `student` on `saga` (S3–S5), `ir_gan`, and `ir_real`. Switch back to `"ema"` in `SETTINGS` to reproduce the coupled EMA baseline 100%.
+        - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` uses 100% `T_rgb(RGB)`.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
         - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
-          canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
-        - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`. Optional toggles in `SETTINGS`: `strong_aug=True` (D3T ColorJitter + RandomGrayscale + Blur + optional 3× RandomErasing via `strong_aug_erasing`), `grad_accum_steps` (e.g. `2` or `4`), and `backbone_lr_mult` + `trainable_backbone_layers`.
-        - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
-          RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
-        - **Training from scratch (`resume=None`), 12,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
+          canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`).
+        - **Student augmentation (all optional 12k/StrongAug toggles OFF by default):** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`. Optional toggles remain available in `SETTINGS`: `strong_aug=False`, `grad_accum_steps=1`, `backbone_lr_mult=1.0`.
+        - **Validation & Final COCO Eval:** during training (every `500` iters), evaluates `student` and `ir_teacher` on IR Val, `student` on RGB Val (S1–S2), and **`rgb_teacher` on RGB Val across all stages (S1–S5)**. At the end, runs official IR COCO eval (`--model-key all`) on `best_model.pth` & `best_ir_teacher.pth`, plus official RGB COCO eval for `rgb_teacher`.
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),
         _cell('''
@@ -344,16 +346,14 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` (12k schedule: `2.0k / 2.0k / 3.5k / 2.5k / 2.0k`)
-        with Kaggle FLIR and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`,
-        including auto-unpacked Kaggle checkpoint directories). `workers=0` is required for in-memory
-        embedded modules. `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004`
-        (`0.016 * 4/16`). Toggle optional ResNet50 upgrades cleanly via `strong_aug` (`True`/`False`,
-        plus `strong_aug_erasing`), `grad_accum_steps` (`2` or `4`; consider explicit `lr=0.008` when
-        using `grad_accum_steps=4` on COCO-pretrained ResNet50), and `backbone_lr_mult` (e.g. `0.25`
-        with `trainable_backbone_layers=4` or `5`). `eval_model_key="all"` evaluates `student`,
-        `ir_teacher`, and `rgb_teacher` automatically after training. Set `resume` to continue an
-        interrupted run, or keep `None` to train from scratch.
+        Defaults match the 11k `feat/privileged-rgb-kd` schedule (`1.5k / 2.0k / 2.5k / 3.0k / 2.0k`,
+        ending at `1500 / 3500 / 6000 / 9000 / 11000`) with all `58fd5fb` extras OFF
+        (`strong_aug=False`, `grad_accum_steps=1`, `backbone_lr_mult=1.0`), adding only the
+        toggleable decoupled RGB teacher (`bridge_rgb_teacher_update_mode="sgd"`,
+        `bridge_rgb_teacher_lr_mult=0.5`). `workers=0` is required for in-memory embedded modules.
+        `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`). `eval_model_key="all"`
+        evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training.
+        Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
         _cell("SETTINGS = " + pprint.pformat(SETTINGS, sort_dicts=False, width=95) + "\n", "settings"),
         _cell('''
@@ -439,6 +439,43 @@ def build_notebook(project_root, output_path=None):
             print("Metrics saved:", teacher_metrics_path)
             print(json.dumps(best_ir_teacher_metrics, indent=2))
         ''', "eval"),
+        _cell('''
+        ## Final RGB COCO evaluation (RGB Teacher)
+        Evaluates `rgb_teacher` on the FLIR RGB validation set with official COCO AP/AP50/AP75
+        metrics on `best_ir_teacher.pth` (when present) and `final_model.pth`.
+        ''', "eval_rgb_intro", markdown=True),
+        _cell('''
+        import json
+        from pathlib import Path
+        import evaluate_coco
+
+        rgb_eval_ckpts = []
+        if SETTINGS.get("eval_checkpoint") is not None:
+            rgb_eval_ckpts.append(Path(SETTINGS["eval_checkpoint"]))
+        else:
+            for name in ("best_ir_teacher.pth", "final_model.pth"):
+                candidate = Path(SETTINGS["output_dir"]) / name
+                if candidate.is_file() and candidate.resolve() not in {p.resolve() for p in rgb_eval_ckpts}:
+                    rgb_eval_ckpts.append(candidate)
+
+        for ckpt in rgb_eval_ckpts:
+            notebook_support.release_training_memory()
+            rgb_metrics_path = Path(SETTINGS["output_dir"]) / f"coco_rgb_{ckpt.stem}_rgb_teacher.json"
+            rgb_eval_args = evaluate_coco.parse_args([
+                "--checkpoint", str(ckpt),
+                "--data-root", str(SETTINGS["data_root"]),
+                "--domain", "rgb",
+                "--model-key", "rgb_teacher",
+                "--batch-size", str(SETTINGS["eval_batch_size"]),
+                "--workers", str(SETTINGS["workers"]),
+                "--device", SETTINGS["device"],
+                "--output", str(rgb_metrics_path),
+            ])
+            rgb_coco_metrics = evaluate_coco.evaluate(rgb_eval_args)
+            print("Evaluated RGB checkpoint:", ckpt, "| model_key: rgb_teacher")
+            print("Metrics saved:", rgb_metrics_path)
+            print(json.dumps(rgb_coco_metrics, indent=2))
+        ''', "eval_rgb_teacher"),
     ])
     notebook = {
         "nbformat": 4,
@@ -447,7 +484,7 @@ def build_notebook(project_root, output_path=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/privileged-rgb-kd",
+            "flir_base_ref": "feat/decoupled-rgb-teacher",
         },
         "cells": cells,
     }

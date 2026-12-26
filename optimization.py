@@ -109,6 +109,32 @@ def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.SGD
     )
 
 
+def build_rgb_teacher_optimizer(
+    rgb_teacher: nn.Module, config: TrainingConfig
+) -> torch.optim.SGD:
+    """Build a dedicated SGD optimizer for the decoupled supervised RGB teacher."""
+
+    optimizer = build_optimizer(rgb_teacher, config)
+    lr_mult = float(config.gan_bridge.rgb_teacher_lr_mult)
+    for group in optimizer.param_groups:
+        group["lr"] = float(group["lr"]) * lr_mult
+    return optimizer
+
+
+def sync_rgb_teacher_lr(
+    rgb_teacher_optimizer: torch.optim.Optimizer,
+    student_optimizer: torch.optim.Optimizer,
+    lr_mult: float,
+) -> float:
+    """Mirror the student's current iteration LR schedule onto rgb_teacher."""
+
+    student_lrs = [float(group["lr"]) for group in student_optimizer.param_groups]
+    for index, group in enumerate(rgb_teacher_optimizer.param_groups):
+        source_lr = student_lrs[min(index, len(student_lrs) - 1)]
+        group["lr"] = source_lr * float(lr_mult)
+    return float(rgb_teacher_optimizer.param_groups[0]["lr"])
+
+
 def build_lr_scheduler(optimizer, config: TrainingConfig) -> WarmupCosineLR:
     """Build the warmup + flat-then-cosine schedule."""
 
@@ -124,4 +150,10 @@ def build_lr_scheduler(optimizer, config: TrainingConfig) -> WarmupCosineLR:
     )
 
 
-__all__ = ["WarmupCosineLR", "build_lr_scheduler", "build_optimizer"]
+__all__ = [
+    "WarmupCosineLR",
+    "build_lr_scheduler",
+    "build_optimizer",
+    "build_rgb_teacher_optimizer",
+    "sync_rgb_teacher_lr",
+]

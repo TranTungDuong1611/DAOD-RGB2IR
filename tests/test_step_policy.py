@@ -65,7 +65,11 @@ def test_bridge_resolves_each_domain_at_each_adaptation_stage(stage, domain):
     config = TrainingConfig(
         workflow="gan_bridge", total_iters=10,
         loss=LossConfig(p2_distill_weight=.3, p3_sup_weight=.8),
-        gan_bridge=GANBridgeConfig(checkpoint="fixture.pth", source_sup_weight=.65),
+        gan_bridge=GANBridgeConfig(
+            checkpoint="fixture.pth",
+            source_sup_weight=.65,
+            rgb_teacher_update_mode="ema",
+        ),
         bridge_schedule=BridgeScheduleConfig(
             phase_ratios=((1, 0, 0, 0),) + (ratio,) * 4,
             phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
@@ -231,12 +235,18 @@ def test_bridge_stage1_smooths_rgb_teacher_then_seeds_ir_teacher_at_stage2():
     assert plan3.distillation == ()
     assert plan3.feature_consistency_weight == 0.0
 
-    # Step 4 (Stage 2 start): initialize ir from smoothed rgb teacher, activate KD and EMA.
+    # Step 4 (Stage 2 start): initialize ir from smoothed rgb teacher, activate KD;
+    # in default decoupled SGD mode, rgb steps switch from EMA to supervised SGD.
     plan4 = policy.resolve_step(config, scheduler, 4, ema_initialized=False, initialized_teachers=("rgb",))
     assert plan4.initialize_teacher_names == ("ir",)
     assert plan4.initialize_teacher_source == "rgb"
     assert len(plan4.distillation) == 1
-    assert plan4.ema_target in {"rgb", "ir"}
+    if plan4.appearance_domain == "rgb":
+        assert plan4.ema_target is None
+        assert plan4.rgb_teacher_sgd is True
+    else:
+        assert plan4.ema_target in {None, "ir"}
+        assert plan4.rgb_teacher_sgd is False
 
 
 def test_bridge_explicit_ema_start_at_warmup_end_initializes_both_from_student():
@@ -353,7 +363,8 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
     assert plan_s2.teacher_distill_weights == (1.0,)
     assert plan_s2.privileged_rgb_distill_weight == 0.0
     assert plan_s2.privileged_rgb_distillation is None
-    assert plan_s2.ema_target == "rgb"
+    assert plan_s2.ema_target is None
+    assert plan_s2.rgb_teacher_sgd is False
 
     # Stages 3..5 inter & Stages 2..5 ir_gan apply convex split with RGB thresholds on rgb_priv
     # and retain class-balanced KD settings on both branches.
@@ -415,3 +426,40 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
     assert plan_off.privileged_rgb_distill_weight == 0.0
     assert plan_off.privileged_rgb_distillation is None
     assert plan_off.log_metadata(did_step=True, ema_initialized=True)["teacher_names"] == "ir"
+
+
+@pytest.mark.parametrize("stage", [1, 2, 3, 4])
+@pytest.mark.parametrize("domain", ["rgb", "saga", "ir_gan", "ir_real"])
+def test_decoupled_sgd_rgb_teacher_policy_never_emas_rgb_and_only_sgds_on_rgb(stage, domain):
+    ratio = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
+    config = TrainingConfig(
+        workflow="gan_bridge",
+        total_iters=10,
+        gan_bridge=GANBridgeConfig(
+            checkpoint="fixture.pth",
+            rgb_teacher_update_mode="sgd",
+            rgb_teacher_lr_mult=0.5,
+        ),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=((1, 0, 0, 0),) + (ratio,) * 4,
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
+    )
+    scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
+    for step in range(stage * 2):
+        scheduler.get_next_domain(step)
+    plan = policy.resolve_step(config, scheduler, stage * 2, ema_initialized=True)
+    if domain == "rgb":
+        assert plan.ema_target is None
+        assert plan.rgb_teacher_sgd is True
+    elif domain == "saga" and stage == 1:
+        assert plan.ema_target is None
+        assert plan.rgb_teacher_sgd is False
+    else:
+        assert plan.ema_target == "ir"
+        assert plan.rgb_teacher_sgd is False
+    meta = plan.log_metadata(did_step=True, ema_initialized=True)
+    assert meta["rgb_teacher_sgd"] is (domain == "rgb")
+    assert plan.log_metadata(
+        did_step=True, ema_initialized=True, did_rgb_teacher_step=False
+    )["rgb_teacher_sgd"] is False

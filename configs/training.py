@@ -111,11 +111,11 @@ class TrainingConfig:
     loader: DataLoaderConfig = field(default_factory=DataLoaderConfig)
     pseudo_label_eval: PseudoLabelEvalConfig = field(default_factory=PseudoLabelEvalConfig)
 
-    total_iters: int = 12000
+    total_iters: int = 11000
     grad_accum_steps: int = 1
     grad_clip: float = 10.0
     device: str = "cuda"
-    log_interval: int = 50
+    log_interval: int = 53
     output_dir: str = "./output_flir"
     workflow: str = "curriculum"
     teacher_mode: str = "two_teacher"

@@ -32,13 +32,15 @@ class ConfigImportTests(unittest.TestCase):
             from config import BridgeScheduleConfig, GANBridgeConfig, LossConfig, Phase, TrainingConfig
             from configs.loss import LossConfig as DirectLossConfig
             assert LossConfig is DirectLossConfig
-            default_12k = TrainingConfig(
+            default_11k = TrainingConfig(
                 workflow='gan_bridge',
                 gan_bridge=GANBridgeConfig(checkpoint='G_A.pth'),
             )
-            assert default_12k.total_iters == 12000
-            assert default_12k.bridge_schedule.phase_ends(default_12k.total_iters) == (2000, 4000, 7500, 10000, 12000)
-            assert default_12k.ema.start_steps == 1000
+            assert default_11k.total_iters == 11000
+            assert default_11k.bridge_schedule.phase_ends(default_11k.total_iters) == (1500, 3500, 6000, 9000, 11000)
+            assert default_11k.ema.start_steps == 750
+            assert default_11k.gan_bridge.rgb_teacher_update_mode == 'sgd'
+            assert default_11k.gan_bridge.rgb_teacher_lr_mult == 0.5
             config = TrainingConfig(
                 workflow='gan_bridge', total_iters=100,
                 bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),

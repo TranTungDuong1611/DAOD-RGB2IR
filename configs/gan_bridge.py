@@ -19,7 +19,7 @@ class BridgeScheduleConfig:
         (2, 2, 4, 2),
         (2, 1, 3, 4),
     )
-    phase_fractions: Tuple[float, ...] = (0.16666, 0.33333, 0.625, 0.83333, 1.0)
+    phase_fractions: Tuple[float, ...] = (0.13636, 0.31818, 0.54545, 0.81818, 1.0)
 
     def __post_init__(self):
         self.phase_ratios = tuple(tuple(row) for row in self.phase_ratios)
@@ -65,6 +65,8 @@ class GANBridgeConfig:
     ir_real_rgb_teacher_weights: Tuple[float, ...] = (0.0, 0.0, 0.5, 0.4, 0.3)
     inter_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.0, 0.4, 0.3, 0.2)
     ir_gan_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.4, 0.3, 0.2, 0.1)
+    rgb_teacher_update_mode: str = "sgd"
+    rgb_teacher_lr_mult: float = 0.5
 
     def __post_init__(self):
         if (not isinstance(self.source_sup_weight, Real)
@@ -96,6 +98,16 @@ class GANBridgeConfig:
             ):
                 raise ValueError(f"{name} requires five finite values in [0, 1)")
             setattr(self, name, tuple(float(v) for v in rgb_weights))
+        if self.rgb_teacher_update_mode not in {"ema", "sgd"}:
+            raise ValueError("rgb_teacher_update_mode must be 'ema' or 'sgd'")
+        if (
+            isinstance(self.rgb_teacher_lr_mult, bool)
+            or not isinstance(self.rgb_teacher_lr_mult, Real)
+            or not math.isfinite(self.rgb_teacher_lr_mult)
+            or self.rgb_teacher_lr_mult <= 0.0
+        ):
+            raise ValueError("rgb_teacher_lr_mult must be finite and positive")
+        self.rgb_teacher_lr_mult = float(self.rgb_teacher_lr_mult)
 
 
 __all__ = ['BridgeScheduleConfig', 'GANBridgeConfig']

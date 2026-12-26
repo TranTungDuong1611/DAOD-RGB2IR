@@ -401,13 +401,18 @@ def _make_real_fcos_bridge_trainer(
 def test_stage2_intermediate_reuses_single_rgb_teacher_forward_for_kd_and_feature_consistency():
     torch.manual_seed(7)
     trainer, rgb_images, _ = _make_real_fcos_bridge_trainer("saga", stage_idx=1)
+    rgb_before = {k: v.detach().clone() for k, v in trainer.rgb_teacher.state_dict().items()}
     with mock.patch("models.fcos_models.forward_teacher", wraps=fcos_models.forward_teacher) as fwd:
         logs = trainer.train_one_iteration()
     # Stage 2 intermediate: T_rgb sees pure RGB once -> reused for both KD and feature consistency (no rgb_priv).
     assert fwd.call_count == 1
     assert fwd.call_args.args[0] is trainer.rgb_teacher
     torch.testing.assert_close(fwd.call_args.args[1], rgb_images)
-    assert logs["ema_target"] == "rgb"
+    # Decoupled SGD rgb_teacher never receives EMA from student on Stage 2 intermediate views.
+    assert logs["ema_target"] == "none"
+    assert logs["rgb_teacher_sgd"] is False
+    for name, value in trainer.rgb_teacher.state_dict().items():
+        assert torch.equal(value, rgb_before[name])
     assert logs["teacher_names"] == "rgb"
     assert "loss_kd_cls_rgb" in logs
     assert "loss_kd_cls_rgb_priv" not in logs

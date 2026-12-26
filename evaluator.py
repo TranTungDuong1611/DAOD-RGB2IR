@@ -396,12 +396,16 @@ class TrainingEvaluator:
         if self.pseudo_label_evaluator is not None and audit_state is not None:
             self.pseudo_label_evaluator.load_state_dict(audit_state)
 
-    def step(self, model, global_step, current_phase, *, ir_teacher=None):
+    def step(self, model, global_step, current_phase, *, ir_teacher=None, rgb_teacher=None):
         phase_changed = self._last_phase is not None and current_phase != self._last_phase
         periodic = global_step > 0 and global_step % self.eval_every_n == 0
         if phase_changed or periodic:
             return self.evaluate(
-                model, global_step, current_phase, ir_teacher=ir_teacher,
+                model,
+                global_step,
+                current_phase,
+                ir_teacher=ir_teacher,
+                rgb_teacher=rgb_teacher,
             )
         self._last_phase = current_phase
         return None
@@ -414,6 +418,7 @@ class TrainingEvaluator:
         trigger_reason="manual",
         *,
         ir_teacher=None,
+        rgb_teacher=None,
     ):
         if self.evaluator is None:
             return None
@@ -430,6 +435,13 @@ class TrainingEvaluator:
         }:
             rgb_results = self._run_eval_on_loader(model, self.rgb_val_loader, "RGB")
             results.update({f"rgb_{key}": value for key, value in rgb_results.items()})
+        if self.rgb_val_loader is not None and rgb_teacher is not None:
+            rgb_teacher_results = self._run_eval_on_loader(
+                rgb_teacher, self.rgb_val_loader, "RGB Teacher"
+            )
+            results.update(
+                {f"rgb_teacher_rgb_{key}": value for key, value in rgb_teacher_results.items()}
+            )
         self.history.append(results)
         self._last_phase = current_phase
         return results
@@ -492,18 +504,17 @@ class TrainingEvaluator:
 
     def print_history(self) -> None:
         for result in self.history:
+            parts = [
+                f"step={result.get('global_step')}",
+                f"phase={result.get('phase')}",
+                f"mAP@0.5={result.get('mAP@0.5', 0.0):.4f}",
+            ]
             if "ir_teacher_mAP@0.5" in result:
-                logger.info(
-                    "step=%s phase=%s mAP@0.5=%.4f ir_teacher_mAP@0.5=%.4f",
-                    result.get("global_step"),
-                    result.get("phase"),
-                    result.get("mAP@0.5", 0.0),
-                    result["ir_teacher_mAP@0.5"],
+                parts.append(f"ir_teacher_mAP@0.5={result['ir_teacher_mAP@0.5']:.4f}")
+            if "rgb_mAP@0.5" in result:
+                parts.append(f"rgb_mAP@0.5={result['rgb_mAP@0.5']:.4f}")
+            if "rgb_teacher_rgb_mAP@0.5" in result:
+                parts.append(
+                    f"rgb_teacher_rgb_mAP@0.5={result['rgb_teacher_rgb_mAP@0.5']:.4f}"
                 )
-            else:
-                logger.info(
-                    "step=%s phase=%s mAP@0.5=%.4f",
-                    result.get("global_step"),
-                    result.get("phase"),
-                    result.get("mAP@0.5", 0.0),
-                )
+            logger.info(" ".join(parts))

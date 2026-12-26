@@ -266,6 +266,48 @@ class TrainingEvaluationTests(unittest.TestCase):
             self.assertNotIn("is_best_ir_teacher", r4)
             self.assertFalse((root / "resumed" / "best_ir_teacher.pth").exists())
 
+    def test_rgb_teacher_evaluated_on_rgb_val_across_all_stages_once_initialized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trainer = build_evaluation_trainer(root)
+            # Before rgb_teacher is initialized: rgb_teacher_rgb_mAP@0.5 is absent.
+            r0 = trainer.evaluate(current_phase=Phase.PHASE1_RGB_WARMUP)
+            self.assertNotIn("rgb_teacher_rgb_mAP@0.5", r0)
+            self.assertEqual(trainer.best_rgb_teacher_map, -1.0)
+
+            # Mid Stage 1 once rgb_teacher is initialized (ir_teacher not yet):
+            # rgb_teacher is evaluated on RGB val even before ema_initialized is True.
+            trainer.initialized_teachers = {"rgb"}
+            with torch.no_grad():
+                trainer.student.adapter.weight.fill_(0.0)
+                trainer.rgb_teacher.adapter.weight.fill_(1.0)
+            trainer.global_step = 10
+            r1 = trainer.evaluate(current_phase=Phase.PHASE1_RGB_WARMUP)
+            self.assertEqual(r1["rgb_teacher_rgb_mAP@0.5"], 0.5)
+            self.assertTrue(r1["is_best_rgb_teacher"])
+            self.assertNotIn("ir_teacher_mAP@0.5", r1)
+            self.assertEqual(trainer.best_rgb_teacher_map, 0.5)
+
+            # Stage 4 (PHASE4_IR_FOCUS): student RGB val is skipped, but rgb_teacher RGB val still runs!
+            trainer.initialized_teachers = {"rgb", "ir"}
+            with torch.no_grad():
+                trainer.rgb_teacher.adapter.weight.fill_(2.0)
+            trainer.global_step = 30
+            r4 = trainer.evaluate(current_phase=Phase.PHASE4_IR_FOCUS)
+            self.assertNotIn("rgb_mAP@0.5", r4)
+            self.assertEqual(r4["rgb_teacher_rgb_mAP@0.5"], 1.0)
+            self.assertTrue(r4["is_best_rgb_teacher"])
+            self.assertEqual(trainer.best_rgb_teacher_map, 1.0)
+
+            with self.assertLogs("evaluator", level="INFO") as captured:
+                trainer.evaluator.print_history()
+            self.assertTrue(any("rgb_teacher_rgb_mAP@0.5=1.0000" in line for line in captured.output))
+
+            trainer.save_checkpoint("rgb_t_eval.pth")
+            resumed = build_evaluation_trainer(root / "resumed")
+            resumed.load_checkpoint(str(root / "rgb_t_eval.pth"))
+            self.assertEqual(resumed.best_rgb_teacher_map, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

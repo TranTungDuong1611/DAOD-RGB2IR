@@ -12,8 +12,8 @@ from data.datasets import FLIRIRDataset
 from data.dataloaders import build_loader, ir_collate
 from data.ir_annotations import IRAnnotationReader
 from evaluator import DetectionEvaluator, TrainingEvaluator, PseudoLabelEvaluator, select_fixed_ir_subset
-from models.fcos_models import build_fcos_trio
-from optimization import build_lr_scheduler, build_optimizer
+from models.fcos_models import build_fcos_trio, uses_sgd_rgb_teacher
+from optimization import build_lr_scheduler, build_optimizer, build_rgb_teacher_optimizer
 from scheduler import BridgeDomainScheduler, CurriculumScheduler
 from training.data_flow import RouteDataFlow
 from trainer import CurriculumDomainAdaptationTrainer
@@ -94,6 +94,11 @@ def build_training(
     )
     optimizer = build_optimizer(student, config)
     lr_scheduler = build_lr_scheduler(optimizer, config)
+    rgb_teacher_optimizer = (
+        build_rgb_teacher_optimizer(rgb_teacher, config)
+        if rgb_teacher is not None and uses_sgd_rgb_teacher(config)
+        else None
+    )
 
     # Evaluation assembly: pair the existing AP50 metric implementation with
     # domain loaders, evaluation cadence, and history tracking.
@@ -129,6 +134,7 @@ def build_training(
         scheduler=scheduler,
         evaluator=training_evaluator,
         lr_scheduler=lr_scheduler,
+        rgb_teacher_optimizer=rgb_teacher_optimizer,
     )
 
     # Return a ready-to-run object without starting training during assembly.

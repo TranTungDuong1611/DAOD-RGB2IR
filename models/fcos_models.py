@@ -112,6 +112,15 @@ def build_fcos_model(
     return wrapper
 
 
+def uses_sgd_rgb_teacher(config: TrainingConfig) -> bool:
+    """Return True when rgb_teacher runs supervised RGB SGD instead of Stage 2+ EMA."""
+    return (
+        config.workflow == "gan_bridge"
+        and config.teacher_mode in {"rgb", "two_teacher"}
+        and config.gan_bridge.rgb_teacher_update_mode == "sgd"
+    )
+
+
 def build_fcos_trio(
     config: TrainingConfig,
     *,
@@ -135,10 +144,15 @@ def build_fcos_trio(
         if config.teacher_mode in {"ir", "two_teacher"}
         else None
     )
-    for teacher in (rgb_teacher, ir_teacher):
+    sgd_rgb = uses_sgd_rgb_teacher(config)
+    for name, teacher in (("rgb", rgb_teacher), ("ir", ir_teacher)):
         if teacher is None:
             continue
         teacher.eval()
+        if name == "rgb" and sgd_rgb:
+            # Keep the student's trainable parameter mask so decoupled RGB SGD
+            # updates the same layers while KD/FC forwards stay under no_grad.
+            continue
         for parameter in teacher.parameters():
             parameter.requires_grad = False
     return student, rgb_teacher, ir_teacher
@@ -216,6 +230,7 @@ def ema_update(
 
 __all__ = [
     "ClassificationInitMode",
+    "uses_sgd_rgb_teacher",
     "build_fcos_model",
     "build_fcos_trio",
     "initialize_teachers",
