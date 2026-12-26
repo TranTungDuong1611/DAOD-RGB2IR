@@ -313,7 +313,7 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         Branch: `feat/privileged-rgb-kd`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 12,000 iterations):**
-          Stage 1 `10:0:0:0` (`2.0k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`3.5k`) → Stage 4 `2:2:4:2` (`2.5k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `2000 / 4000 / 7500 / 10000 / 12000`.
+          Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`3.5k`) → Stage 4 `2:2:4:2` (`3.0k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `1500 / 3500 / 7000 / 10000 / 12000`.
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
@@ -321,7 +321,8 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
           canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
-        - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`. Optional toggles in `SETTINGS`: `strong_aug=True` (D3T ColorJitter + RandomGrayscale + Blur + optional 3× RandomErasing via `strong_aug_erasing`, restricted to Stage 1 by default via `strong_aug_stage1_only=True`), `grad_accum_steps` (e.g. `2` or `4`), and `backbone_lr_mult` + `trainable_backbone_layers`.
+        - **Student augmentation:** Stage 1 (`PHASE1_RGB_WARMUP`) uses D3T-style `StrongAug` (`strong_aug=True, strong_aug_erasing=True, strong_aug_stage1_only=True`: ColorJitter + RandomGrayscale + Blur + 3× RandomErasing) to prevent RGB source overfitting; Stages 2–5 automatically revert to mild per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) to keep `AP_large`/`AP75` box boundaries and ROIAlign Feature Consistency clean, plus Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
+        - **Optimizer & LR schedule:** `base_lr=0.004` (`batch_size=4 × grad_accum_steps=1`), `backbone_lr_mult=1.0`, linear warmup (`1000` iters), flat plateau to `60%` (`7200`), then cosine decay to `min_lr_ratio=0.1` (`0.0004`) to stabilize Stage 4–5 convergence.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
         - **Training from scratch (`resume=None`), 12,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
@@ -348,14 +349,14 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` (12k schedule: `2.0k / 2.0k / 3.5k / 2.5k / 2.0k`)
+        Defaults match `feat/privileged-rgb-kd` (12k schedule: `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`,
+        Stage-1-only `StrongAug`, `min_lr_ratio=0.1`, `backbone_lr_mult=1.0`, `grad_accum_steps=1`)
         with Kaggle FLIR and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`,
         including auto-unpacked Kaggle checkpoint directories). `workers=0` is required for in-memory
         embedded modules. `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004`
-        (`0.016 * 4/16`). Toggle optional ResNet50 upgrades cleanly via `strong_aug` (`True`/`False`,
-        plus `strong_aug_erasing`), `grad_accum_steps` (`2` or `4`; consider explicit `lr=0.008` when
-        using `grad_accum_steps=4` on COCO-pretrained ResNet50), and `backbone_lr_mult` (e.g. `0.25`
-        with `trainable_backbone_layers=4` or `5`). `eval_model_key="all"` evaluates `student`,
+        (`0.016 * 4/16`). All upgrades remain cleanly toggleable via `strong_aug`,
+        `strong_aug_erasing`, `strong_aug_stage1_only`, `grad_accum_steps`, `min_lr_ratio`, and
+        `backbone_lr_mult` + `trainable_backbone_layers`. `eval_model_key="all"` evaluates `student`,
         `ir_teacher`, and `rgb_teacher` automatically after training. Set `resume` to continue an
         interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),

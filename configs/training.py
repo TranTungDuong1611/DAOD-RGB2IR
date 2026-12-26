@@ -28,7 +28,7 @@ class OptimizerConfig:
     warmup_max_iters: int = 1000
     warmup_factor: float = 1.0 / 1000.0
     cosine_decay_start_fraction: float = 0.6
-    min_lr_ratio: float = 0.25
+    min_lr_ratio: float = 0.1
     backbone_lr_mult: float = 1.0
 
     def __post_init__(self):

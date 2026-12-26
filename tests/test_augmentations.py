@@ -25,7 +25,7 @@ def test_aug_config_defaults_and_validation():
     assert defaults.brightness_mag == 0.2
     assert defaults.contrast_prob == 0.5
     assert defaults.contrast_mag == 0.2
-    assert defaults.strong_aug is False
+    assert defaults.strong_aug is True
     assert defaults.strong_aug_erasing is True
     assert defaults.strong_aug_stage1_only is True
     assert defaults.mic_prob == 0.8
@@ -184,6 +184,7 @@ def test_data_flow_applies_mic_only_to_unlabeled_ir_real_student_views():
             blur_prob=0.0,
             brightness_prob=0.0,
             contrast_prob=0.0,
+            strong_aug=False,
             mic_prob=1.0,
             mic_patch_size=16,
             mic_mask_ratio=0.5,
@@ -277,17 +278,17 @@ def test_strong_aug_bounds_grayscale_clone_safety_and_erasing_controls():
 
     # CLI flags toggle strong_aug, strong_aug_erasing, and strong_aug_stage1_only cleanly.
     default_cli = build_training_config(parse_args(["--data_root", "synthetic"]))
-    assert default_cli.aug.strong_aug is False
+    assert default_cli.aug.strong_aug is True
     assert default_cli.aug.strong_aug_erasing is True
     assert default_cli.aug.strong_aug_stage1_only is True
 
-    enabled_cli = build_training_config(parse_args([
-        "--data_root", "synthetic", "--strong-aug", "--no-strong-aug-erasing",
+    disabled_cli = build_training_config(parse_args([
+        "--data_root", "synthetic", "--no-strong-aug", "--no-strong-aug-erasing",
         "--strong-aug-all-stages",
     ]))
-    assert enabled_cli.aug.strong_aug is True
-    assert enabled_cli.aug.strong_aug_erasing is False
-    assert enabled_cli.aug.strong_aug_stage1_only is False
+    assert disabled_cli.aug.strong_aug is False
+    assert disabled_cli.aug.strong_aug_erasing is False
+    assert disabled_cli.aug.strong_aug_stage1_only is False
 
 
 def test_data_flow_strong_aug_respects_erasing_flag_and_mic_no_double_mask():

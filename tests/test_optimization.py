@@ -33,7 +33,7 @@ class OptimizationTests(unittest.TestCase):
         self.assertEqual(config.optimizer.base_lr, 0.004)
         self.assertEqual(config.optimizer.warmup_iters, 10)
         self.assertEqual(config.optimizer.cosine_decay_start_fraction, 0.6)
-        self.assertEqual(config.optimizer.min_lr_ratio, 0.25)
+        self.assertEqual(config.optimizer.min_lr_ratio, 0.1)
 
     def test_optimizer_contains_every_trainable_parameter_once(self):
         model = nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 1))

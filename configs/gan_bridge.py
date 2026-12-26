@@ -19,7 +19,7 @@ class BridgeScheduleConfig:
         (2, 2, 4, 2),
         (2, 1, 3, 4),
     )
-    phase_fractions: Tuple[float, ...] = (0.16666, 0.33333, 0.625, 0.83333, 1.0)
+    phase_fractions: Tuple[float, ...] = (0.125, 0.29166, 0.58333, 0.83333, 1.0)
 
     def __post_init__(self):
         self.phase_ratios = tuple(tuple(row) for row in self.phase_ratios)

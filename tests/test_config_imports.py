@@ -37,8 +37,8 @@ class ConfigImportTests(unittest.TestCase):
                 gan_bridge=GANBridgeConfig(checkpoint='G_A.pth'),
             )
             assert default_12k.total_iters == 12000
-            assert default_12k.bridge_schedule.phase_ends(default_12k.total_iters) == (2000, 4000, 7500, 10000, 12000)
-            assert default_12k.ema.start_steps == 1000
+            assert default_12k.bridge_schedule.phase_ends(default_12k.total_iters) == (1500, 3500, 7000, 10000, 12000)
+            assert default_12k.ema.start_steps == 750
             config = TrainingConfig(
                 workflow='gan_bridge', total_iters=100,
                 bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),

@@ -54,7 +54,7 @@ class AugConfig:
     contrast_prob:           float = 0.5
     contrast_mag:            float = 0.2   # ±20% contrast
     # Optional D3T-style strong augmentation (ColorJitter + RandomGrayscale + Blur + 3x RandomErasing)
-    strong_aug:              bool  = False
+    strong_aug:              bool  = True
     strong_aug_erasing:      bool  = True
     strong_aug_stage1_only:  bool  = True
     # Small-Patch Masked Image Consistency (applied to unlabeled ir_real student views)

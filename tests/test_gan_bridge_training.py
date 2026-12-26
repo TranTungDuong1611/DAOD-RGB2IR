@@ -36,7 +36,7 @@ def bridge_config(output_dir="outputs", **kwargs):
     )
     aug = kwargs.pop(
         "aug",
-        configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0),
+        configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0, strong_aug=False),
     )
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
