@@ -28,7 +28,7 @@ class OptimizerConfig:
     warmup_max_iters: int = 1000
     warmup_factor: float = 1.0 / 1000.0
     cosine_decay_start_fraction: float = 0.6
-    min_lr_ratio: float = 0.25
+    min_lr_ratio: float = 0.1
     backbone_lr_mult: float = 1.0
 
     def __post_init__(self):
@@ -111,7 +111,7 @@ class TrainingConfig:
     loader: DataLoaderConfig = field(default_factory=DataLoaderConfig)
     pseudo_label_eval: PseudoLabelEvalConfig = field(default_factory=PseudoLabelEvalConfig)
 
-    total_iters: int = 11000
+    total_iters: int = 12000
     grad_accum_steps: int = 1
     grad_clip: float = 10.0
     device: str = "cuda"

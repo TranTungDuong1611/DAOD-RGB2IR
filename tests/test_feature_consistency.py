@@ -362,7 +362,7 @@ def _make_real_fcos_bridge_trainer(
             clahe_clip_limit=0.0, clahe_strength=0.0, bezier_prob=0.0,
         ),
         aug=AugConfig(
-            hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0, mic_prob=0.0,
+            hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0, strong_aug=False, mic_prob=0.0,
         ),
     )
     config.distill.rgb_teacher = schedule

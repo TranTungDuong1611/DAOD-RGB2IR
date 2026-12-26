@@ -192,6 +192,7 @@ def build_config(**kwargs):
             blur_prob=0.0,
             brightness_prob=0.0,
             contrast_prob=0.0,
+            strong_aug=False,
         ),
         total_iters=kwargs.pop("total_iters", 4),
         device="cpu",

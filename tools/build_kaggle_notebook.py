@@ -152,7 +152,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_decoupled_rgb_11k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_decoupled_rgb_12k",
         "total_iters": defaults.total_iters,
         "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
@@ -194,6 +194,7 @@ def build_default_settings(project_root=None):
         "contrast_prob": defaults.aug.contrast_prob,
         "strong_aug": defaults.aug.strong_aug,
         "strong_aug_erasing": defaults.aug.strong_aug_erasing,
+        "strong_aug_stage1_only": defaults.aug.strong_aug_stage1_only,
         "mic_prob": defaults.aug.mic_prob,
         "mic_patch_size": defaults.aug.mic_patch_size,
         "mic_mask_ratio": defaults.aug.mic_mask_ratio,
@@ -296,12 +297,15 @@ print("Module cells are ready. Run every %%flir_module cell, then the loader cel
 '''
 
 
-def build_notebook(project_root, output_path=None):
+def build_notebook(project_root, output_path=None, *, settings_overrides=None):
     sources = collect_sources(project_root)
     manifest = {name: {k: v for k, v in item.items() if k != "source"} for name, item in sources.items()}
+    effective_settings = dict(SETTINGS)
+    if settings_overrides:
+        effective_settings.update(settings_overrides)
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + Decoupled RGB Teacher (11k)
+        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + Decoupled RGB Teacher (12k)
 
         Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
         and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU T4 x2**,
@@ -310,8 +314,8 @@ def build_notebook(project_root, output_path=None):
 
         Branch: `feat/decoupled-rgb-teacher`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
-        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 11,000 iterations):**
-          Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`2.5k`) → Stage 4 `2:2:4:2` (`3.0k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `1500 / 3500 / 6000 / 9000 / 11000`.
+        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 12,000 iterations):**
+          Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`3.5k`) → Stage 4 `2:2:4:2` (`3.0k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `1500 / 3500 / 7000 / 10000 / 12000`.
         - **Decoupled Pure-RGB Teacher (`bridge_rgb_teacher_update_mode="sgd"`, `lr_mult=0.5`):**
           in Stage 1 (`0..1500`), `T_rgb` seeds from `student` at `step=750` and smooths via pure-RGB EMA; at Stage 2 (`step=1500`), `T_ir` initializes from `T_rgb`, and from Stage 2–5 `T_rgb` stops receiving student EMA and instead trains strictly via supervised RGB SGD on labeled `rgb` batches while `T_ir` receives EMA from `student` on `saga` (S3–S5), `ir_gan`, and `ir_real`. Switch back to `"ema"` in `SETTINGS` to reproduce the coupled EMA baseline 100%.
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` uses 100% `T_rgb(RGB)`.
@@ -321,7 +325,10 @@ def build_notebook(project_root, output_path=None):
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
           canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`).
-        - **Student augmentation (all optional 12k/StrongAug toggles OFF by default):** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`. Optional toggles remain available in `SETTINGS`: `strong_aug=False`, `grad_accum_steps=1`, `backbone_lr_mult=1.0`.
+        - **Student augmentation:** Stage 1 (`PHASE1_RGB_WARMUP`) uses D3T-style `StrongAug` (`strong_aug=True, strong_aug_erasing=True, strong_aug_stage1_only=True`: ColorJitter + RandomGrayscale + Blur + 3× RandomErasing) to prevent RGB source overfitting; Stages 2–5 automatically revert to mild per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) to keep `AP_large`/`AP75` box boundaries and ROIAlign Feature Consistency clean, plus Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`.
+        - **Optimizer & LR schedule:** `base_lr=0.004` (`batch_size=4 × grad_accum_steps=1`), `backbone_lr_mult=1.0`, linear warmup (`1000` iters), flat plateau to `60%` (`7200`), then cosine decay to `min_lr_ratio=0.1` (`0.0004`) to stabilize Stage 4–5 convergence.
+        - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
+          RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
         - **Validation & Final COCO Eval:** during training (every `500` iters), evaluates `student` and `ir_teacher` on IR Val, `student` on RGB Val (S1–S2), and **`rgb_teacher` on RGB Val across all stages (S1–S5)**. At the end, runs official IR COCO eval (`--model-key all`) on `best_model.pth` & `best_ir_teacher.pth`, plus official RGB COCO eval for `rgb_teacher`.
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),
@@ -346,16 +353,20 @@ def build_notebook(project_root, output_path=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match the 11k `feat/privileged-rgb-kd` schedule (`1.5k / 2.0k / 2.5k / 3.0k / 2.0k`,
-        ending at `1500 / 3500 / 6000 / 9000 / 11000`) with all `58fd5fb` extras OFF
-        (`strong_aug=False`, `grad_accum_steps=1`, `backbone_lr_mult=1.0`), adding only the
-        toggleable decoupled RGB teacher (`bridge_rgb_teacher_update_mode="sgd"`,
-        `bridge_rgb_teacher_lr_mult=0.5`). `workers=0` is required for in-memory embedded modules.
-        `batch_size=4` auto-scales LR to `0.004` (`0.016 * 4/16`). `eval_model_key="all"`
+        Defaults match `feat/privileged-rgb-kd` (12k schedule: `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`,
+        Stage-1-only `StrongAug`, `min_lr_ratio=0.1`, `backbone_lr_mult=1.0`, `grad_accum_steps=1`)
+        plus the toggleable decoupled RGB teacher (`bridge_rgb_teacher_update_mode="sgd"`,
+        `bridge_rgb_teacher_lr_mult=0.5`) with Kaggle FLIR and F-LSeSim weights
+        (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked Kaggle
+        checkpoint directories). `workers=0` is required for in-memory embedded modules.
+        `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004` (`0.016 * 4/16`).
+        All upgrades remain cleanly toggleable via `strong_aug`, `strong_aug_erasing`,
+        `strong_aug_stage1_only`, `grad_accum_steps`, `min_lr_ratio`, `backbone_lr_mult`,
+        `trainable_backbone_layers`, and `bridge_rgb_teacher_update_mode`. `eval_model_key="all"`
         evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training.
         Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
-        _cell("SETTINGS = " + pprint.pformat(SETTINGS, sort_dicts=False, width=95) + "\n", "settings"),
+        _cell("SETTINGS = " + pprint.pformat(effective_settings, sort_dicts=False, width=95) + "\n", "settings"),
         _cell('''
         import example_flir
         import notebook_support
