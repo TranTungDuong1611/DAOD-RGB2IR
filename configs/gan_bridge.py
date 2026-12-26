@@ -65,8 +65,9 @@ class GANBridgeConfig:
     ir_real_rgb_teacher_weights: Tuple[float, ...] = (0.0, 0.0, 0.5, 0.4, 0.3)
     inter_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.0, 0.4, 0.3, 0.2)
     ir_gan_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.4, 0.3, 0.2, 0.1)
-    rgb_teacher_update_mode: str = "sgd"
+    rgb_teacher_update_mode: str = "sgd_bridge"
     rgb_teacher_lr_mult: float = 0.5
+    rgb_teacher_self_ema_alpha: float = 0.999
 
     def __post_init__(self):
         if (not isinstance(self.source_sup_weight, Real)
@@ -98,8 +99,8 @@ class GANBridgeConfig:
             ):
                 raise ValueError(f"{name} requires five finite values in [0, 1)")
             setattr(self, name, tuple(float(v) for v in rgb_weights))
-        if self.rgb_teacher_update_mode not in {"ema", "sgd"}:
-            raise ValueError("rgb_teacher_update_mode must be 'ema' or 'sgd'")
+        if self.rgb_teacher_update_mode not in {"ema", "sgd", "sgd_bridge"}:
+            raise ValueError("rgb_teacher_update_mode must be 'ema', 'sgd', or 'sgd_bridge'")
         if (
             isinstance(self.rgb_teacher_lr_mult, bool)
             or not isinstance(self.rgb_teacher_lr_mult, Real)
@@ -108,6 +109,14 @@ class GANBridgeConfig:
         ):
             raise ValueError("rgb_teacher_lr_mult must be finite and positive")
         self.rgb_teacher_lr_mult = float(self.rgb_teacher_lr_mult)
+        if (
+            isinstance(self.rgb_teacher_self_ema_alpha, bool)
+            or not isinstance(self.rgb_teacher_self_ema_alpha, Real)
+            or not math.isfinite(self.rgb_teacher_self_ema_alpha)
+            or not 0.0 <= self.rgb_teacher_self_ema_alpha < 1.0
+        ):
+            raise ValueError("rgb_teacher_self_ema_alpha must be finite and in [0, 1)")
+        self.rgb_teacher_self_ema_alpha = float(self.rgb_teacher_self_ema_alpha)
 
 
 __all__ = ['BridgeScheduleConfig', 'GANBridgeConfig']

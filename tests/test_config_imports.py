@@ -39,8 +39,9 @@ class ConfigImportTests(unittest.TestCase):
             assert default_12k.total_iters == 12000
             assert default_12k.bridge_schedule.phase_ends(default_12k.total_iters) == (1500, 3500, 7000, 10000, 12000)
             assert default_12k.ema.start_steps == 750
-            assert default_12k.gan_bridge.rgb_teacher_update_mode == 'sgd'
+            assert default_12k.gan_bridge.rgb_teacher_update_mode == 'sgd_bridge'
             assert default_12k.gan_bridge.rgb_teacher_lr_mult == 0.5
+            assert default_12k.gan_bridge.rgb_teacher_self_ema_alpha == 0.999
             config = TrainingConfig(
                 workflow='gan_bridge', total_iters=100,
                 bridge_schedule=BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),

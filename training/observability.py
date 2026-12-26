@@ -79,9 +79,9 @@ def log_iteration(log: dict, global_step: int, *, logger: logging.Logger) -> Non
         if log.get("rgb_teacher_sgd"):
             rgb_lr = log.get("rgb_teacher_lr")
             if isinstance(rgb_lr, (int, float)):
-                message += f" | RGB-T: sgd(lr={rgb_lr:.6g})"
+                message += f" | GT-T: sgd(lr={rgb_lr:.6g})"
             else:
-                message += " | RGB-T: sgd"
+                message += " | GT-T: sgd"
         if "saga_student_alpha" in log:
             message += f" | SAGA alpha(student/teacher): {log['saga_student_alpha']:g}/{log['saga_teacher_alpha']:g}"
     if components:

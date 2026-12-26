@@ -268,16 +268,20 @@ def resolve_step(
         ema_target = "rgb" if "rgb" in ready_after else None
     else:
         ema_target = route.ema_target if teachers_ready and route.ema_target in teacher_names else None
-        if (
-            config.workflow == "gan_bridge"
-            and config.gan_bridge.rgb_teacher_update_mode == "sgd"
-            and teachers_ready
-        ):
+        update_mode = (
+            config.gan_bridge.rgb_teacher_update_mode
+            if config.workflow == "gan_bridge"
+            else "ema"
+        )
+        if update_mode in {"sgd", "sgd_bridge"} and teachers_ready:
             # After Stage 1, stop pulling rgb_teacher toward the IR-adapting student
-            # via EMA; update it strictly via supervised SGD on labeled rgb batches.
+            # via EMA; update it strictly via supervised GT SGD on its labeled source domains.
             if ema_target == "rgb":
                 ema_target = None
-            if "rgb" in configured_names and domain == "rgb" and route.use_gt:
+            allowed_sgd_domains = (
+                {"rgb"} if update_mode == "sgd" else {"rgb", "saga", "ir_gan"}
+            )
+            if "rgb" in configured_names and domain in allowed_sgd_domains and route.use_gt:
                 rgb_teacher_sgd = True
 
     return StepPlan(

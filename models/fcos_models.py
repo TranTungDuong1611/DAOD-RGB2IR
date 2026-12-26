@@ -113,12 +113,27 @@ def build_fcos_model(
 
 
 def uses_sgd_rgb_teacher(config: TrainingConfig) -> bool:
-    """Return True when rgb_teacher runs supervised RGB SGD instead of Stage 2+ EMA."""
+    """Return True when rgb_teacher runs supervised GT SGD instead of Stage 2+ student EMA."""
     return (
         config.workflow == "gan_bridge"
         and config.teacher_mode in {"rgb", "two_teacher"}
-        and config.gan_bridge.rgb_teacher_update_mode == "sgd"
+        and config.gan_bridge.rgb_teacher_update_mode in {"sgd", "sgd_bridge"}
     )
+
+
+def uses_self_ema_rgb_teacher(config: TrainingConfig) -> bool:
+    """Return True when decoupled SGD rgb_teacher smooths its own updates via self-EMA."""
+    return (
+        uses_sgd_rgb_teacher(config)
+        and config.gan_bridge.rgb_teacher_self_ema_alpha > 0.0
+    )
+
+
+def build_rgb_teacher_online(student: nn.Module) -> nn.Module:
+    """Clone the student's architecture and trainable parameter mask for decoupled GT SGD."""
+    online = copy.deepcopy(student)
+    online.eval()
+    return online
 
 
 def build_fcos_trio(
@@ -144,14 +159,14 @@ def build_fcos_trio(
         if config.teacher_mode in {"ir", "two_teacher"}
         else None
     )
-    sgd_rgb = uses_sgd_rgb_teacher(config)
+    direct_sgd_rgb = uses_sgd_rgb_teacher(config) and not uses_self_ema_rgb_teacher(config)
     for name, teacher in (("rgb", rgb_teacher), ("ir", ir_teacher)):
         if teacher is None:
             continue
         teacher.eval()
-        if name == "rgb" and sgd_rgb:
-            # Keep the student's trainable parameter mask so decoupled RGB SGD
-            # updates the same layers while KD/FC forwards stay under no_grad.
+        if name == "rgb" and direct_sgd_rgb:
+            # Keep the student's trainable parameter mask when rgb_teacher itself
+            # runs direct SGD (no separate self-EMA online shadow).
             continue
         for parameter in teacher.parameters():
             parameter.requires_grad = False
@@ -231,6 +246,8 @@ def ema_update(
 __all__ = [
     "ClassificationInitMode",
     "uses_sgd_rgb_teacher",
+    "uses_self_ema_rgb_teacher",
+    "build_rgb_teacher_online",
     "build_fcos_model",
     "build_fcos_trio",
     "initialize_teachers",

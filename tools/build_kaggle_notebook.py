@@ -152,7 +152,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_decoupled_rgb_12k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_gt_anchored_12k",
         "total_iters": defaults.total_iters,
         "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
@@ -184,6 +184,7 @@ def build_default_settings(project_root=None):
         "bridge_ir_gan_privileged_rgb_weights": defaults.gan_bridge.ir_gan_privileged_rgb_weights,
         "bridge_rgb_teacher_update_mode": defaults.gan_bridge.rgb_teacher_update_mode,
         "bridge_rgb_teacher_lr_mult": defaults.gan_bridge.rgb_teacher_lr_mult,
+        "bridge_rgb_teacher_self_ema_alpha": defaults.gan_bridge.rgb_teacher_self_ema_alpha,
         "center_sampling_radius": defaults.model.center_sampling_radius,
         "sup_box_loss_type": defaults.loss.sup_box_loss_type,
         "kd_class_balance_share": defaults.distill.class_balance_min_share,
@@ -305,19 +306,19 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         effective_settings.update(settings_overrides)
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + Decoupled RGB Teacher (12k)
+        # FLIR: F-LSeSim GAN Bridge + Privileged RGB KD + GT-Anchored Bridge Teacher (12k)
 
         Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
         and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU T4 x2**,
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/decoupled-rgb-teacher`.
+        Branch: `feat/gt-anchored-bridge-teacher`.
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 12,000 iterations):**
           Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`3.5k`) → Stage 4 `2:2:4:2` (`3.0k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `1500 / 3500 / 7000 / 10000 / 12000`.
-        - **Decoupled Pure-RGB Teacher (`bridge_rgb_teacher_update_mode="sgd"`, `lr_mult=0.5`):**
-          in Stage 1 (`0..1500`), `T_rgb` seeds from `student` at `step=750` and smooths via pure-RGB EMA; at Stage 2 (`step=1500`), `T_ir` initializes from `T_rgb`, and from Stage 2–5 `T_rgb` stops receiving student EMA and instead trains strictly via supervised RGB SGD on labeled `rgb` batches while `T_ir` receives EMA from `student` on `saga` (S3–S5), `ir_gan`, and `ir_real`. Switch back to `"ema"` in `SETTINGS` to reproduce the coupled EMA baseline 100%.
+        - **GT-Anchored Source-Bridge Teacher (`bridge_rgb_teacher_update_mode="sgd_bridge"`, `lr_mult=0.5`, `self_ema_alpha=0.999`):**
+          in Stage 1 (`0..1500`), `T_sup` (`rgb_teacher`) seeds from `student` at `step=750` and smooths via pure-RGB EMA; at Stage 2 (`step=1500`), `T_ir` initializes from `T_sup`, and from Stage 2–5 `T_sup` **stops receiving student EMA** and instead trains strictly via **100% supervised GT SGD** on all labeled bridge domains (`rgb`, `saga`, `ir_gan` — **0% `ir_real` pseudo-label drift!**) smoothed by its own internal self-EMA (`alpha=0.999`). Meanwhile `T_ir` receives EMA from `student` on `saga` (S3–S5), `ir_gan`, and `ir_real`. Toggle `"ema"` or `"sgd"` in `SETTINGS` anytime.
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` uses 100% `T_rgb(RGB)`.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
@@ -329,7 +330,7 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         - **Optimizer & LR schedule:** `base_lr=0.004` (`batch_size=4 × grad_accum_steps=1`), `backbone_lr_mult=1.0`, linear warmup (`1000` iters), flat plateau to `60%` (`7200`), then cosine decay to `min_lr_ratio=0.1` (`0.0004`) to stabilize Stage 4–5 convergence.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
-        - **Validation & Final COCO Eval:** during training (every `500` iters), evaluates `student` and `ir_teacher` on IR Val, `student` on RGB Val (S1–S2), and **`rgb_teacher` on RGB Val across all stages (S1–S5)**. At the end, runs official IR COCO eval (`--model-key all`) on `best_model.pth` & `best_ir_teacher.pth`, plus official RGB COCO eval for `rgb_teacher`.
+        - **Validation & Final COCO Eval:** during training (every `500` iters), evaluates `student` and `ir_teacher` on IR Val, **`rgb_teacher` (`T_sup`) on BOTH IR Val (S2–S5) and RGB Val (S1–S5)**, and `student` on RGB Val (S1–S2). At the end, runs official IR COCO eval (`--model-key all`) on `best_model.pth` & `best_ir_teacher.pth`, plus official RGB COCO eval for `rgb_teacher`.
         ''', "intro", markdown=True),
         _cell(DEPENDENCY_SOURCE, "dependencies"),
         _cell('''
@@ -355,16 +356,17 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         ## Experiment settings
         Defaults match `feat/privileged-rgb-kd` (12k schedule: `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`,
         Stage-1-only `StrongAug`, `min_lr_ratio=0.1`, `backbone_lr_mult=1.0`, `grad_accum_steps=1`)
-        plus the toggleable decoupled RGB teacher (`bridge_rgb_teacher_update_mode="sgd"`,
-        `bridge_rgb_teacher_lr_mult=0.5`) with Kaggle FLIR and F-LSeSim weights
-        (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked Kaggle
-        checkpoint directories). `workers=0` is required for in-memory embedded modules.
-        `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004` (`0.016 * 4/16`).
-        All upgrades remain cleanly toggleable via `strong_aug`, `strong_aug_erasing`,
-        `strong_aug_stage1_only`, `grad_accum_steps`, `min_lr_ratio`, `backbone_lr_mult`,
-        `trainable_backbone_layers`, and `bridge_rgb_teacher_update_mode`. `eval_model_key="all"`
-        evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after training.
-        Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
+        plus the toggleable GT-Anchored Bridge Teacher (`bridge_rgb_teacher_update_mode="sgd_bridge"`,
+        `bridge_rgb_teacher_lr_mult=0.5`, `bridge_rgb_teacher_self_ema_alpha=0.999`) with Kaggle
+        FLIR and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including
+        auto-unpacked Kaggle checkpoint directories). `workers=0` is required for in-memory
+        embedded modules. `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004`
+        (`0.016 * 4/16`). All upgrades remain cleanly toggleable via `strong_aug`,
+        `strong_aug_erasing`, `strong_aug_stage1_only`, `grad_accum_steps`, `min_lr_ratio`,
+        `backbone_lr_mult`, `trainable_backbone_layers`, `bridge_rgb_teacher_update_mode`, and
+        `bridge_rgb_teacher_self_ema_alpha`. `eval_model_key="all"` evaluates `student`,
+        `ir_teacher`, and `rgb_teacher` automatically after training. Set `resume` to continue an
+        interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
         _cell("SETTINGS = " + pprint.pformat(effective_settings, sort_dicts=False, width=95) + "\n", "settings"),
         _cell('''
@@ -495,7 +497,7 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/decoupled-rgb-teacher",
+            "flir_base_ref": "feat/gt-anchored-bridge-teacher",
         },
         "cells": cells,
     }

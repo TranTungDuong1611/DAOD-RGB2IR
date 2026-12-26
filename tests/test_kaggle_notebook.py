@@ -143,6 +143,10 @@ class KaggleNotebookTests(unittest.TestCase):
             SETTINGS["bridge_rgb_teacher_lr_mult"],
             defaults.gan_bridge.rgb_teacher_lr_mult,
         )
+        self.assertEqual(
+            SETTINGS["bridge_rgb_teacher_self_ema_alpha"],
+            defaults.gan_bridge.rgb_teacher_self_ema_alpha,
+        )
         self.assertEqual(SETTINGS["eval_model_key"], "all")
         self.assertEqual(SETTINGS["center_sampling_radius"], defaults.model.center_sampling_radius)
         self.assertEqual(SETTINGS["sup_box_loss_type"], defaults.loss.sup_box_loss_type)
@@ -230,8 +234,9 @@ assert cfg.gan_bridge.saga_teachers == ("none", "rgb", "ir", "ir", "ir")
 assert cfg.gan_bridge.ir_real_rgb_teacher_weights == (0.0, 0.0, 0.5, 0.4, 0.3)
 assert cfg.gan_bridge.inter_privileged_rgb_weights == (0.0, 0.0, 0.4, 0.3, 0.2)
 assert cfg.gan_bridge.ir_gan_privileged_rgb_weights == (0.0, 0.4, 0.3, 0.2, 0.1)
-assert cfg.gan_bridge.rgb_teacher_update_mode == "sgd"
+assert cfg.gan_bridge.rgb_teacher_update_mode == "sgd_bridge"
 assert cfg.gan_bridge.rgb_teacher_lr_mult == 0.5
+assert cfg.gan_bridge.rgb_teacher_self_ema_alpha == 0.999
 assert ns["SETTINGS"]["eval_model_key"] == "all"
 assert cfg.randommono_clahe_bezier.bezier_invert_prob == 0.0
 assert cfg.loss.color_consistency_weight == 0.5
@@ -415,6 +420,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "bridge_ir_gan_privileged_rgb_weights": (0.0, 0.3, 0.2, 0.1, 0.05),
             "bridge_rgb_teacher_update_mode": "ema",
             "bridge_rgb_teacher_lr_mult": 0.75,
+            "bridge_rgb_teacher_self_ema_alpha": 0.99,
         })
         cfg = build_training_config(args)
         self.assertEqual(cfg.workflow, "gan_bridge")
@@ -460,6 +466,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.gan_bridge.ir_gan_privileged_rgb_weights, (0.0, 0.3, 0.2, 0.1, 0.05))
         self.assertEqual(cfg.gan_bridge.rgb_teacher_update_mode, "ema")
         self.assertEqual(cfg.gan_bridge.rgb_teacher_lr_mult, 0.75)
+        self.assertEqual(cfg.gan_bridge.rgb_teacher_self_ema_alpha, 0.99)
 
     def test_save_bridge_preview_renders_three_columns_and_restores_rng(self):
         from models.cyclegan_generator import CycleGANGenerator

@@ -270,10 +270,12 @@ class TrainingEvaluationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             trainer = build_evaluation_trainer(root)
-            # Before rgb_teacher is initialized: rgb_teacher_rgb_mAP@0.5 is absent.
+            # Before rgb_teacher is initialized: rgb_teacher metrics are absent.
             r0 = trainer.evaluate(current_phase=Phase.PHASE1_RGB_WARMUP)
             self.assertNotIn("rgb_teacher_rgb_mAP@0.5", r0)
+            self.assertNotIn("rgb_teacher_ir_mAP@0.5", r0)
             self.assertEqual(trainer.best_rgb_teacher_map, -1.0)
+            self.assertEqual(trainer.best_rgb_teacher_ir_map, -1.0)
 
             # Mid Stage 1 once rgb_teacher is initialized (ir_teacher not yet):
             # rgb_teacher is evaluated on RGB val even before ema_initialized is True.
@@ -286,9 +288,10 @@ class TrainingEvaluationTests(unittest.TestCase):
             self.assertEqual(r1["rgb_teacher_rgb_mAP@0.5"], 0.5)
             self.assertTrue(r1["is_best_rgb_teacher"])
             self.assertNotIn("ir_teacher_mAP@0.5", r1)
+            self.assertNotIn("rgb_teacher_ir_mAP@0.5", r1)
             self.assertEqual(trainer.best_rgb_teacher_map, 0.5)
 
-            # Stage 4 (PHASE4_IR_FOCUS): student RGB val is skipped, but rgb_teacher RGB val still runs!
+            # Stage 4 (PHASE4_IR_FOCUS): student RGB val is skipped, while rgb_teacher runs on BOTH IR and RGB val!
             trainer.initialized_teachers = {"rgb", "ir"}
             with torch.no_grad():
                 trainer.rgb_teacher.adapter.weight.fill_(2.0)
@@ -296,17 +299,22 @@ class TrainingEvaluationTests(unittest.TestCase):
             r4 = trainer.evaluate(current_phase=Phase.PHASE4_IR_FOCUS)
             self.assertNotIn("rgb_mAP@0.5", r4)
             self.assertEqual(r4["rgb_teacher_rgb_mAP@0.5"], 1.0)
+            self.assertEqual(r4["rgb_teacher_ir_mAP@0.5"], 1.0)
             self.assertTrue(r4["is_best_rgb_teacher"])
+            self.assertTrue(r4["is_best_rgb_teacher_ir"])
             self.assertEqual(trainer.best_rgb_teacher_map, 1.0)
+            self.assertEqual(trainer.best_rgb_teacher_ir_map, 1.0)
 
             with self.assertLogs("evaluator", level="INFO") as captured:
                 trainer.evaluator.print_history()
             self.assertTrue(any("rgb_teacher_rgb_mAP@0.5=1.0000" in line for line in captured.output))
+            self.assertTrue(any("rgb_teacher_ir_mAP@0.5=1.0000" in line for line in captured.output))
 
             trainer.save_checkpoint("rgb_t_eval.pth")
             resumed = build_evaluation_trainer(root / "resumed")
             resumed.load_checkpoint(str(root / "rgb_t_eval.pth"))
             self.assertEqual(resumed.best_rgb_teacher_map, 1.0)
+            self.assertEqual(resumed.best_rgb_teacher_ir_map, 1.0)
 
 
 if __name__ == "__main__":

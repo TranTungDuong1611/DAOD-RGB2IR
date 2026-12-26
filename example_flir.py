@@ -98,6 +98,7 @@ def build_training_config(args) -> TrainingConfig:
             ir_gan_privileged_rgb_weights=tuple(args.bridge_ir_gan_privileged_rgb_weights),
             rgb_teacher_update_mode=args.bridge_rgb_teacher_update_mode,
             rgb_teacher_lr_mult=args.bridge_rgb_teacher_lr_mult,
+            rgb_teacher_self_ema_alpha=args.bridge_rgb_teacher_self_ema_alpha,
         ),
         optimizer=OptimizerConfig(
             base_lr=args.lr,
@@ -184,7 +185,7 @@ def main(args) -> None:
     logger.info(
         "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d "
         "batch=%dx%d lr=%g backbone_lr_mult=%g trainable_layers=%d "
-        "strong_aug=%s(erasing=%s,stage1_only=%s) rgb_teacher=%s(lr_mult=%g)",
+        "strong_aug=%s(erasing=%s,stage1_only=%s) rgb_teacher=%s(lr_mult=%g,self_ema=%g)",
         config.workflow,
         config.teacher_mode,
         config.model.classification_init_mode.value,
@@ -201,6 +202,7 @@ def main(args) -> None:
         config.aug.strong_aug_stage1_only,
         config.gan_bridge.rgb_teacher_update_mode,
         config.gan_bridge.rgb_teacher_lr_mult,
+        config.gan_bridge.rgb_teacher_self_ema_alpha,
     )
     logger.info(
         "Intermediate domain: %s (%s)",
@@ -416,15 +418,21 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--bridge-rgb-teacher-update-mode",
-        choices=("ema", "sgd"),
+        choices=("ema", "sgd", "sgd_bridge"),
         default=defaults.gan_bridge.rgb_teacher_update_mode,
-        help="How rgb_teacher updates after Stage 1: 'ema' from student or decoupled supervised 'sgd' on rgb",
+        help="How rgb_teacher updates after Stage 1: 'ema' from student, 'sgd' on rgb only, or 'sgd_bridge' GT SGD on rgb+saga+ir_gan",
     )
     parser.add_argument(
         "--bridge-rgb-teacher-lr-mult",
         type=float,
         default=defaults.gan_bridge.rgb_teacher_lr_mult,
-        help="LR multiplier relative to student LR when --bridge-rgb-teacher-update-mode=sgd",
+        help="LR multiplier relative to student LR when --bridge-rgb-teacher-update-mode is sgd or sgd_bridge",
+    )
+    parser.add_argument(
+        "--bridge-rgb-teacher-self-ema-alpha",
+        type=float,
+        default=defaults.gan_bridge.rgb_teacher_self_ema_alpha,
+        help="Self-EMA decay smoothing the decoupled GT SGD teacher (0 disables self-EMA)",
     )
     parser.add_argument(
         "--phase4-rgb-ratio", type=float, default=defaults.curriculum.phase4_rgb_sampling_ratio,

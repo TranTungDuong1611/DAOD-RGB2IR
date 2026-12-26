@@ -408,11 +408,15 @@ def test_stage2_intermediate_reuses_single_rgb_teacher_forward_for_kd_and_featur
     assert fwd.call_count == 1
     assert fwd.call_args.args[0] is trainer.rgb_teacher
     torch.testing.assert_close(fwd.call_args.args[1], rgb_images)
-    # Decoupled SGD rgb_teacher never receives EMA from student on Stage 2 intermediate views.
+    # Default sgd_bridge: no student EMA into rgb_teacher; online GT model runs SGD on saga + self-EMA.
     assert logs["ema_target"] == "none"
-    assert logs["rgb_teacher_sgd"] is False
-    for name, value in trainer.rgb_teacher.state_dict().items():
-        assert torch.equal(value, rgb_before[name])
+    assert logs["rgb_teacher_sgd"] is True
+    assert trainer.rgb_teacher_sgd_updates == 1
+    assert trainer.rgb_teacher_self_ema_updates == 1
+    assert trainer.ema_updates["rgb"] == 0
+    assert any(not torch.equal(v, rgb_before[k]) for k, v in trainer.rgb_teacher.state_dict().items())
+    assert all(p.grad is None for p in trainer.rgb_teacher_sgd.parameters())
+    assert not trainer.rgb_teacher_sgd.training
     assert logs["teacher_names"] == "rgb"
     assert "loss_kd_cls_rgb" in logs
     assert "loss_kd_cls_rgb_priv" not in logs

@@ -36,6 +36,7 @@ class CurriculumDomainAdaptationTrainer:
         evaluator: Any = None,
         lr_scheduler: Any = None,
         rgb_teacher_optimizer: Optional[Optimizer] = None,
+        rgb_teacher_sgd: Optional[nn.Module] = None,
     ) -> None:
         """Receive prepared models and an optimizer bound after device placement."""
         self.student = student
@@ -46,13 +47,23 @@ class CurriculumDomainAdaptationTrainer:
         self.device = torch.device(config.device)
         self.evaluator = evaluator
         self.lr_scheduler = lr_scheduler
+        self.rgb_teacher_sgd = rgb_teacher_sgd
+        if (
+            self.rgb_teacher_sgd is None
+            and self.rgb_teacher is not None
+            and fcos_models.uses_self_ema_rgb_teacher(config)
+        ):
+            self.rgb_teacher_sgd = fcos_models.build_rgb_teacher_online(self.student).to(self.device)
+        sgd_target_model = (
+            self.rgb_teacher_sgd if self.rgb_teacher_sgd is not None else self.rgb_teacher
+        )
         self.rgb_teacher_optimizer = rgb_teacher_optimizer
         if (
             self.rgb_teacher_optimizer is None
-            and self.rgb_teacher is not None
+            and sgd_target_model is not None
             and fcos_models.uses_sgd_rgb_teacher(config)
         ):
-            self.rgb_teacher_optimizer = build_rgb_teacher_optimizer(self.rgb_teacher, config)
+            self.rgb_teacher_optimizer = build_rgb_teacher_optimizer(sgd_target_model, config)
         self.data_flow = data_flow
         self.scheduler = scheduler
         self.global_step = 0
@@ -62,10 +73,13 @@ class CurriculumDomainAdaptationTrainer:
         self.best_rgb_map = -1.0
         self.best_ir_teacher_map = -1.0
         self.best_rgb_teacher_map = -1.0
+        self.best_rgb_teacher_ir_map = -1.0
         self.loss_history = defaultdict(list)
         self.initialized_teachers: set[str] = set()
         self.ema_updates: Dict[str, int] = {"rgb": 0, "ir": 0}
         self.rgb_teacher_sgd_updates: int = 0
+        self.rgb_teacher_sgd_initialized: bool = False
+        self.rgb_teacher_self_ema_updates: int = 0
 
     @property
     def ema_initialized(self) -> bool:
@@ -137,6 +151,19 @@ class CurriculumDomainAdaptationTrainer:
             and self.rgb_teacher is not None
             and self.rgb_teacher_optimizer is not None
         )
+        rgb_sgd_model = (
+            self.rgb_teacher_sgd if self.rgb_teacher_sgd is not None else self.rgb_teacher
+        )
+        if (
+            run_rgb_teacher_sgd
+            and self.rgb_teacher_sgd is not None
+            and not self.rgb_teacher_sgd_initialized
+        ):
+            # Seed the decoupled online GT model from the Stage-1 smoothed rgb_teacher
+            # once Stage 2 starts so self-EMA begins smoothly from pure-RGB weights.
+            fcos_models.copy_student_to_teacher(self.rgb_teacher_sgd, self.rgb_teacher)
+            self.rgb_teacher_sgd_initialized = True
+            self.rgb_teacher_self_ema_updates = 0
         rgb_teacher_valid_micro_batches = 0
         rgb_teacher_has_nonfinite = False
         if run_rgb_teacher_sgd:
@@ -259,18 +286,19 @@ class CurriculumDomainAdaptationTrainer:
                     micro_logs_list.append(micro_logs)
                     break
 
-            # Decoupled pure-RGB teacher update: runs supervised GT SGD after
+            # Decoupled GT-anchored teacher update: runs supervised GT SGD after
             # student backward (so KD forwards stayed strictly eval+no_grad and
             # student activation graphs are already released).
             if run_rgb_teacher_sgd and targets is not None and not rgb_teacher_has_nonfinite:
-                rgb_train_images = (
-                    data["rgb_reference_images"]
-                    if use_strong_aug
-                    else data["student_images"]
-                )
-                self.rgb_teacher.train()
+                if not use_strong_aug:
+                    rgb_train_images = data["student_images"]
+                elif plan.appearance_domain == "rgb":
+                    rgb_train_images = data["rgb_reference_images"]
+                else:
+                    rgb_train_images = data["teacher_images"]
+                rgb_sgd_model.train()
                 try:
-                    rgb_teacher_output = self.rgb_teacher.raw(
+                    rgb_teacher_output = rgb_sgd_model.raw(
                         rgb_train_images, targets, **student_raw_kwargs
                     )
                     rgb_losses = LossFlow(
@@ -283,7 +311,7 @@ class CurriculumDomainAdaptationTrainer:
                         sup_quality=self.config.loss.sup_weight_quality,
                     )
                     rgb_losses.supervised(
-                        self.rgb_teacher,
+                        rgb_sgd_model,
                         rgb_teacher_output,
                         targets,
                         phase_weight=1.0,
@@ -305,7 +333,7 @@ class CurriculumDomainAdaptationTrainer:
                         else:
                             rgb_teacher_has_nonfinite = True
                 finally:
-                    self.rgb_teacher.eval()
+                    rgb_sgd_model.eval()
 
             micro_logs_list.append(micro_logs)
 
@@ -361,11 +389,19 @@ class CurriculumDomainAdaptationTrainer:
             ):
                 if self.config.grad_clip > 0:
                     torch.nn.utils.clip_grad_norm_(
-                        self.rgb_teacher.parameters(), self.config.grad_clip
+                        rgb_sgd_model.parameters(), self.config.grad_clip
                     )
                 self.rgb_teacher_optimizer.step()
                 self.rgb_teacher_optimizer.zero_grad(set_to_none=True)
                 self.rgb_teacher_sgd_updates += 1
+                if self.rgb_teacher_sgd is not None:
+                    fcos_models.ema_update(
+                        self.rgb_teacher,
+                        self.rgb_teacher_sgd,
+                        alpha=self.config.gan_bridge.rgb_teacher_self_ema_alpha,
+                        update_step=self.rgb_teacher_self_ema_updates,
+                    )
+                    self.rgb_teacher_self_ema_updates += 1
                 did_rgb_teacher_step = True
                 logs["rgb_teacher_lr"] = rgb_teacher_lr
             else:
@@ -452,6 +488,10 @@ class CurriculumDomainAdaptationTrainer:
         if rgb_teacher_map is not None and rgb_teacher_map > self.best_rgb_teacher_map:
             self.best_rgb_teacher_map = rgb_teacher_map
             results["is_best_rgb_teacher"] = True
+        rgb_teacher_ir_map = results.get("rgb_teacher_ir_mAP@0.5")
+        if rgb_teacher_ir_map is not None and rgb_teacher_ir_map > self.best_rgb_teacher_ir_map:
+            self.best_rgb_teacher_ir_map = rgb_teacher_ir_map
+            results["is_best_rgb_teacher_ir"] = True
         ir_teacher_map = results.get("ir_teacher_mAP@0.5")
         is_best_ir_teacher = (
             ir_teacher_map is not None and ir_teacher_map > self.best_ir_teacher_map

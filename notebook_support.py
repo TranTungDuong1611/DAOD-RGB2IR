@@ -65,6 +65,7 @@ def make_training_args(settings):
         "bridge_ir_gan_privileged_rgb_weights": "--bridge-ir-gan-privileged-rgb-weights",
         "bridge_rgb_teacher_update_mode": "--bridge-rgb-teacher-update-mode",
         "bridge_rgb_teacher_lr_mult": "--bridge-rgb-teacher-lr-mult",
+        "bridge_rgb_teacher_self_ema_alpha": "--bridge-rgb-teacher-self-ema-alpha",
         "resume": "--resume",
         "lr": "--lr",
         "lr_decay_start_fraction": "--lr-decay-start-fraction",
@@ -307,7 +308,8 @@ def preflight(args, manifest=None):
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "
         f"rgb_teacher={config.gan_bridge.rgb_teacher_update_mode}"
-        f"(lr_mult={config.gan_bridge.rgb_teacher_lr_mult:g}) "
+        f"(lr_mult={config.gan_bridge.rgb_teacher_lr_mult:g},"
+        f"self_ema={config.gan_bridge.rgb_teacher_self_ema_alpha:g}) "
         f"small_obj=(center_r={config.model.center_sampling_radius:g}, "
         f"box={config.loss.sup_box_loss_type}, "
         f"kd_cb={config.distill.class_balance_min_share:g}, "

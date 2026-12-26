@@ -430,6 +430,13 @@ class TrainingEvaluator:
                     ir_teacher, self.ir_val_loader, "IR Teacher"
                 )
                 results.update({f"ir_teacher_{key}": value for key, value in teacher_results.items()})
+                if rgb_teacher is not None:
+                    rgb_teacher_ir_results = self._run_eval_on_loader(
+                        rgb_teacher, self.ir_val_loader, "RGB Teacher IR"
+                    )
+                    results.update(
+                        {f"rgb_teacher_ir_{key}": value for key, value in rgb_teacher_ir_results.items()}
+                    )
         if self.rgb_val_loader is not None and current_phase.name in {
             "PHASE1_RGB_WARMUP", "PHASE2_TRANSITION"
         }:
@@ -511,6 +518,10 @@ class TrainingEvaluator:
             ]
             if "ir_teacher_mAP@0.5" in result:
                 parts.append(f"ir_teacher_mAP@0.5={result['ir_teacher_mAP@0.5']:.4f}")
+            if "rgb_teacher_ir_mAP@0.5" in result:
+                parts.append(
+                    f"rgb_teacher_ir_mAP@0.5={result['rgb_teacher_ir_mAP@0.5']:.4f}"
+                )
             if "rgb_mAP@0.5" in result:
                 parts.append(f"rgb_mAP@0.5={result['rgb_mAP@0.5']:.4f}")
             if "rgb_teacher_rgb_mAP@0.5" in result:

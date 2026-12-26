@@ -236,17 +236,13 @@ def test_bridge_stage1_smooths_rgb_teacher_then_seeds_ir_teacher_at_stage2():
     assert plan3.feature_consistency_weight == 0.0
 
     # Step 4 (Stage 2 start): initialize ir from smoothed rgb teacher, activate KD;
-    # in default decoupled SGD mode, rgb steps switch from EMA to supervised SGD.
+    # in default sgd_bridge mode, labeled source steps use supervised GT SGD (never student EMA into rgb).
     plan4 = policy.resolve_step(config, scheduler, 4, ema_initialized=False, initialized_teachers=("rgb",))
     assert plan4.initialize_teacher_names == ("ir",)
     assert plan4.initialize_teacher_source == "rgb"
     assert len(plan4.distillation) == 1
-    if plan4.appearance_domain == "rgb":
-        assert plan4.ema_target is None
-        assert plan4.rgb_teacher_sgd is True
-    else:
-        assert plan4.ema_target in {None, "ir"}
-        assert plan4.rgb_teacher_sgd is False
+    assert plan4.ema_target != "rgb"
+    assert plan4.rgb_teacher_sgd is (plan4.appearance_domain in {"rgb", "saga", "ir_gan"})
 
 
 def test_bridge_explicit_ema_start_at_warmup_end_initializes_both_from_student():
@@ -364,7 +360,7 @@ def test_bridge_privileged_rgb_kd_policy_stages_stage2_guard_and_disable():
     assert plan_s2.privileged_rgb_distill_weight == 0.0
     assert plan_s2.privileged_rgb_distillation is None
     assert plan_s2.ema_target is None
-    assert plan_s2.rgb_teacher_sgd is False
+    assert plan_s2.rgb_teacher_sgd is True
 
     # Stages 3..5 inter & Stages 2..5 ir_gan apply convex split with RGB thresholds on rgb_priv
     # and retain class-balanced KD settings on both branches.
@@ -463,3 +459,38 @@ def test_decoupled_sgd_rgb_teacher_policy_never_emas_rgb_and_only_sgds_on_rgb(st
     assert plan.log_metadata(
         did_step=True, ema_initialized=True, did_rgb_teacher_step=False
     )["rgb_teacher_sgd"] is False
+
+
+@pytest.mark.parametrize("stage", [1, 2, 3, 4])
+@pytest.mark.parametrize("domain", ["rgb", "saga", "ir_gan", "ir_real"])
+def test_gt_anchored_sgd_bridge_policy_sgds_on_all_labeled_domains_never_ir_real(stage, domain):
+    ratio = tuple(int(name == domain) for name in ("rgb", "saga", "ir_gan", "ir_real"))
+    config = TrainingConfig(
+        workflow="gan_bridge",
+        total_iters=10,
+        gan_bridge=GANBridgeConfig(
+            checkpoint="fixture.pth",
+            rgb_teacher_update_mode="sgd_bridge",
+            rgb_teacher_lr_mult=0.5,
+            rgb_teacher_self_ema_alpha=0.999,
+        ),
+        bridge_schedule=BridgeScheduleConfig(
+            phase_ratios=((1, 0, 0, 0),) + (ratio,) * 4,
+            phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+        ),
+    )
+    scheduler = BridgeDomainScheduler(config.bridge_schedule, config.total_iters)
+    for step in range(stage * 2):
+        scheduler.get_next_domain(step)
+    plan = policy.resolve_step(config, scheduler, stage * 2, ema_initialized=True)
+    assert plan.ema_target != "rgb"
+    if domain == "ir_real":
+        assert plan.rgb_teacher_sgd is False
+        assert plan.ema_target == "ir"
+    elif domain == "rgb" or (domain == "saga" and stage == 1):
+        assert plan.rgb_teacher_sgd is True
+        assert plan.ema_target is None
+    else:
+        # Stages 3..5 saga and Stages 2..5 ir_gan: BOTH ir_teacher EMA and T_sup GT SGD run independently.
+        assert plan.rgb_teacher_sgd is True
+        assert plan.ema_target == "ir"
