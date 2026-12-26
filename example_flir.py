@@ -132,6 +132,7 @@ def build_training_config(args) -> TrainingConfig:
             contrast_prob=args.contrast_prob,
             strong_aug=args.strong_aug,
             strong_aug_erasing=args.strong_aug_erasing,
+            strong_aug_stage1_only=args.strong_aug_stage1_only,
             mic_prob=args.mic_prob,
             mic_patch_size=args.mic_patch_size,
             mic_mask_ratio=args.mic_mask_ratio,
@@ -180,7 +181,7 @@ def main(args) -> None:
     device = torch.device(config.device)
     logger.info(
         "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d "
-        "batch=%dx%d lr=%g backbone_lr_mult=%g trainable_layers=%d strong_aug=%s(erasing=%s)",
+        "batch=%dx%d lr=%g backbone_lr_mult=%g trainable_layers=%d strong_aug=%s(erasing=%s,stage1_only=%s)",
         config.workflow,
         config.teacher_mode,
         config.model.classification_init_mode.value,
@@ -194,6 +195,7 @@ def main(args) -> None:
         config.model.trainable_backbone_layers,
         config.aug.strong_aug,
         config.aug.strong_aug_erasing,
+        config.aug.strong_aug_stage1_only,
     )
     logger.info(
         "Intermediate domain: %s (%s)",
@@ -512,6 +514,20 @@ def parse_args(argv=None):
         help="Keep only strong ColorJitter + RandomGrayscale + Blur when --strong-aug is enabled",
     )
     parser.set_defaults(strong_aug_erasing=defaults.aug.strong_aug_erasing)
+    parser.add_argument(
+        "--strong-aug-stage1-only",
+        dest="strong_aug_stage1_only",
+        action="store_true",
+        help="Restrict --strong-aug to Stage 1 (RGB warmup) and revert to mild photometric aug in Stages 2-5",
+    )
+    parser.add_argument(
+        "--no-strong-aug-stage1-only",
+        "--strong-aug-all-stages",
+        dest="strong_aug_stage1_only",
+        action="store_false",
+        help="Apply --strong-aug across all stages instead of Stage 1 only",
+    )
+    parser.set_defaults(strong_aug_stage1_only=defaults.aug.strong_aug_stage1_only)
     parser.add_argument(
         "--mic-prob", type=float, default=defaults.aug.mic_prob,
         help="Probability of applying Small-Patch MIC to each unlabeled ir_real student image",

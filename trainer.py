@@ -9,7 +9,7 @@ import torch
 import torch.nn as nn
 from torch.optim import Optimizer
 
-from config import TrainingConfig
+from config import Phase, TrainingConfig
 from models import fcos_models
 from training import checkpointing
 from training.data_flow import RouteDataFlow
@@ -101,6 +101,10 @@ class CurriculumDomainAdaptationTrainer:
                 self.ema_updates[name] = 0
 
         accum_steps = int(getattr(self.config, "grad_accum_steps", 1))
+        use_strong_aug = self.config.aug.strong_aug and (
+            not self.config.aug.strong_aug_stage1_only
+            or plan.phase is Phase.PHASE1_RGB_WARMUP
+        )
         use_feature_consistency = plan.feature_consistency_weight > 0 and callable(
             getattr(self.student.adapter, "prepare_color_consistency", None)
         )
@@ -127,6 +131,7 @@ class CurriculumDomainAdaptationTrainer:
                 use_gt=plan.use_gt,
                 student_alpha=plan.student_alpha,
                 teacher_alpha=plan.teacher_alpha,
+                use_strong_aug=use_strong_aug,
             )
             targets = data["targets"]
             sample_ids = data["sample_ids"]

@@ -34,11 +34,15 @@ def bridge_config(output_dir="outputs", **kwargs):
         "bridge_schedule",
         configs.BridgeScheduleConfig(phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0)),
     )
+    aug = kwargs.pop(
+        "aug",
+        configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0),
+    )
     return configs.TrainingConfig(
         model=configs.FCOSModelConfig(weights=None, pretrained_backbone=False),
         gan_bridge=gan_bridge,
         bridge_schedule=bridge_schedule,
-        aug=configs.AugConfig(hflip_prob=0, blur_prob=0, brightness_prob=0, contrast_prob=0),
+        aug=aug,
         workflow="gan_bridge", total_iters=total_iters, device="cpu", output_dir=output_dir,
         **kwargs,
     )
@@ -792,6 +796,45 @@ class BridgeTrainingTests(unittest.TestCase):
         self.assertEqual(spy_bad_step.call_count, 0)
         self.assertEqual(bad_trainer.lr_scheduler.steps, 0)
         self.assertIsNone(bad_trainer.student.adapter.weight.grad)
+
+    def test_strong_aug_stage1_only_runs_only_in_phase1_by_default(self):
+        # Default strong_aug_stage1_only=True: Stage 1 uses apply_strong_aug, Stage 2+ uses apply_photometric_aug.
+        cfg = bridge_config(
+            total_iters=10,
+            aug=configs.AugConfig(
+                hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0,
+                strong_aug=True,
+            ),
+        )
+        self.assertTrue(cfg.aug.strong_aug_stage1_only)
+        trainer = make_trainer(cfg)
+        with (
+            mock.patch.object(trainer.data_flow.augmentor, "apply_strong_aug", wraps=trainer.data_flow.augmentor.apply_strong_aug) as spy_strong,
+            mock.patch.object(trainer.data_flow.augmentor, "apply_photometric_aug", wraps=trainer.data_flow.augmentor.apply_photometric_aug) as spy_photo,
+        ):
+            # Steps 0..1 are Stage 1 (PHASE1_RGB_WARMUP); steps 2..9 are Stages 2..5.
+            for _ in range(10):
+                trainer.train_one_iteration()
+        self.assertEqual(spy_strong.call_count, 2)
+        self.assertEqual(spy_photo.call_count, 8)
+
+        # With strong_aug_stage1_only=False: all 10 steps use apply_strong_aug.
+        cfg_all = bridge_config(
+            total_iters=10,
+            aug=configs.AugConfig(
+                hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0,
+                strong_aug=True, strong_aug_stage1_only=False,
+            ),
+        )
+        trainer_all = make_trainer(cfg_all)
+        with (
+            mock.patch.object(trainer_all.data_flow.augmentor, "apply_strong_aug", wraps=trainer_all.data_flow.augmentor.apply_strong_aug) as spy_strong_all,
+            mock.patch.object(trainer_all.data_flow.augmentor, "apply_photometric_aug", wraps=trainer_all.data_flow.augmentor.apply_photometric_aug) as spy_photo_all,
+        ):
+            for _ in range(10):
+                trainer_all.train_one_iteration()
+        self.assertEqual(spy_strong_all.call_count, 10)
+        self.assertEqual(spy_photo_all.call_count, 0)
 
 
 if __name__ == "__main__":

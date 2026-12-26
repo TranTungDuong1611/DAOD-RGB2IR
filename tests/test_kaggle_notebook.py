@@ -146,6 +146,7 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["contrast_prob"], defaults.aug.contrast_prob)
         self.assertEqual(SETTINGS["strong_aug"], defaults.aug.strong_aug)
         self.assertEqual(SETTINGS["strong_aug_erasing"], defaults.aug.strong_aug_erasing)
+        self.assertEqual(SETTINGS["strong_aug_stage1_only"], defaults.aug.strong_aug_stage1_only)
         self.assertEqual(SETTINGS["mic_prob"], defaults.aug.mic_prob)
         self.assertEqual(SETTINGS["mic_patch_size"], defaults.aug.mic_patch_size)
         self.assertEqual(SETTINGS["mic_mask_ratio"], defaults.aug.mic_mask_ratio)
@@ -241,6 +242,7 @@ assert cfg.aug.brightness_prob == 0.5
 assert cfg.aug.contrast_prob == 0.5
 assert cfg.aug.strong_aug is False
 assert cfg.aug.strong_aug_erasing is True
+assert cfg.aug.strong_aug_stage1_only is True
 assert cfg.aug.mic_prob == 0.8
 assert cfg.aug.mic_patch_size == 32
 assert cfg.aug.mic_mask_ratio == 0.35
@@ -382,6 +384,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "contrast_prob": 0.45,
             "strong_aug": True,
             "strong_aug_erasing": False,
+            "strong_aug_stage1_only": False,
             "mic_prob": 0.65,
             "mic_patch_size": 16,
             "mic_mask_ratio": 0.25,
@@ -427,6 +430,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.aug.contrast_prob, 0.45)
         self.assertTrue(cfg.aug.strong_aug)
         self.assertFalse(cfg.aug.strong_aug_erasing)
+        self.assertFalse(cfg.aug.strong_aug_stage1_only)
         self.assertEqual(cfg.aug.mic_prob, 0.65)
         self.assertEqual(cfg.aug.mic_patch_size, 16)
         self.assertEqual(cfg.aug.mic_mask_ratio, 0.25)

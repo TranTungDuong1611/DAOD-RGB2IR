@@ -62,8 +62,14 @@ class RouteDataFlow:
         student_alpha: float | None,
         teacher_alpha: float | None,
         appearance_domain: str | None = None,
+        use_strong_aug: bool | None = None,
     ):
         """Execute the supplied source/augmentation settings on one batch."""
+        apply_strong = (
+            self.augmentor.cfg.strong_aug
+            if use_strong_aug is None
+            else bool(use_strong_aug)
+        )
         if source_domain == "rgb":
             # Labeled-source path, including RGB-backed routes named "IR flow":
             # fetch one batch and establish shared geometry for both views and GT.
@@ -92,7 +98,7 @@ class RouteDataFlow:
                         geometric_images, (student_alpha, teacher_alpha),
                     )
                 )
-            if self.augmentor.cfg.strong_aug:
+            if apply_strong:
                 student_images = self.augmentor.apply_strong_aug(
                     student_images,
                     include_erasing=self.augmentor.cfg.strong_aug_erasing,
@@ -115,7 +121,7 @@ class RouteDataFlow:
             images, sample_ids = self._unpack_ir_batch(next(self._ir_iter))
             geometric_images, _, _ = self.augmentor.apply_weak_aug(images)
             teacher_images = geometric_images.clone()
-            if self.augmentor.cfg.strong_aug:
+            if apply_strong:
                 # Skip RandomErasing on ir_real when Small-Patch MIC is already masking it.
                 student_images = self.augmentor.apply_strong_aug(
                     geometric_images,

@@ -192,6 +192,7 @@ def build_default_settings(project_root=None):
         "contrast_prob": defaults.aug.contrast_prob,
         "strong_aug": defaults.aug.strong_aug,
         "strong_aug_erasing": defaults.aug.strong_aug_erasing,
+        "strong_aug_stage1_only": defaults.aug.strong_aug_stage1_only,
         "mic_prob": defaults.aug.mic_prob,
         "mic_patch_size": defaults.aug.mic_patch_size,
         "mic_mask_ratio": defaults.aug.mic_mask_ratio,
@@ -294,9 +295,12 @@ print("Module cells are ready. Run every %%flir_module cell, then the loader cel
 '''
 
 
-def build_notebook(project_root, output_path=None):
+def build_notebook(project_root, output_path=None, *, settings_overrides=None):
     sources = collect_sources(project_root)
     manifest = {name: {k: v for k, v in item.items() if k != "source"} for name, item in sources.items()}
+    effective_settings = dict(SETTINGS)
+    if settings_overrides:
+        effective_settings.update(settings_overrides)
     cells = [
         _cell('''
         # FLIR: F-LSeSim GAN Bridge + Pure RandomMono/CLAHE/Bézier + P3-P5 Feature Consistency (12k)
@@ -317,7 +321,7 @@ def build_notebook(project_root, output_path=None):
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
           canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
-        - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`. Optional toggles in `SETTINGS`: `strong_aug=True` (D3T ColorJitter + RandomGrayscale + Blur + optional 3× RandomErasing via `strong_aug_erasing`), `grad_accum_steps` (e.g. `2` or `4`), and `backbone_lr_mult` + `trainable_backbone_layers`.
+        - **Student augmentation:** per-image photometric (`blur=0.25, brightness=0.5, contrast=0.5`) across all domains + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on unlabeled `ir_real`. Optional toggles in `SETTINGS`: `strong_aug=True` (D3T ColorJitter + RandomGrayscale + Blur + optional 3× RandomErasing via `strong_aug_erasing`, restricted to Stage 1 by default via `strong_aug_stage1_only=True`), `grad_accum_steps` (e.g. `2` or `4`), and `backbone_lr_mult` + `trainable_backbone_layers`.
         - **Teacher KD thresholds (`(top_ratio, min_hm)`):**
           RGB `P2=(2.0%, 0.35) · P3=(4.0%, 0.25) · P4=(6.0%, 0.20)` | IR `P2=(0.5%, 0.50) · P3=(1.5%, 0.35) · P4=(3.0%, 0.25)`.
         - **Training from scratch (`resume=None`), 12,000 iterations** (all hyperparameters match canonical codebase defaults). Final IR COCO evaluation runs `--model-key all` (`student`, `ir_teacher`, `rgb_teacher`) automatically on `best_model.pth` and `best_ir_teacher.pth`.
@@ -355,7 +359,7 @@ def build_notebook(project_root, output_path=None):
         `ir_teacher`, and `rgb_teacher` automatically after training. Set `resume` to continue an
         interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
-        _cell("SETTINGS = " + pprint.pformat(SETTINGS, sort_dicts=False, width=95) + "\n", "settings"),
+        _cell("SETTINGS = " + pprint.pformat(effective_settings, sort_dicts=False, width=95) + "\n", "settings"),
         _cell('''
         import example_flir
         import notebook_support

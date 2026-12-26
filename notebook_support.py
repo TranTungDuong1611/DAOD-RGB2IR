@@ -100,6 +100,12 @@ def make_training_args(settings):
             if settings["strong_aug_erasing"]
             else "--no-strong-aug-erasing"
         )
+    if settings.get("strong_aug_stage1_only") is not None:
+        argv.append(
+            "--strong-aug-stage1-only"
+            if settings["strong_aug_stage1_only"]
+            else "--no-strong-aug-stage1-only"
+        )
     if settings.get("eval_pseudo_labels", False):
         argv.append("--eval-pseudo-labels")
     return parse_args(argv)
@@ -284,7 +290,8 @@ def preflight(args, manifest=None):
         f"batch={config.loader.train.batch_size}x{config.grad_accum_steps} "
         f"lr={config.optimizer.base_lr:g} backbone_lr_mult={config.optimizer.backbone_lr_mult:g} "
         f"trainable_layers={config.model.trainable_backbone_layers} "
-        f"strong_aug={config.aug.strong_aug}(erasing={config.aug.strong_aug_erasing}) "
+        f"strong_aug={config.aug.strong_aug}(erasing={config.aug.strong_aug_erasing},"
+        f"stage1_only={config.aug.strong_aug_stage1_only}) "
         f"lr_cosine=(start={config.optimizer.cosine_decay_start_fraction:g}, "
         f"min_ratio={config.optimizer.min_lr_ratio:g}) intermediate={config.intermediate_domain} "
         f"fc=(inter={config.loss.color_consistency_weight:g}, "

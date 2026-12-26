@@ -56,6 +56,7 @@ class AugConfig:
     # Optional D3T-style strong augmentation (ColorJitter + RandomGrayscale + Blur + 3x RandomErasing)
     strong_aug:              bool  = False
     strong_aug_erasing:      bool  = True
+    strong_aug_stage1_only:  bool  = True
     # Small-Patch Masked Image Consistency (applied to unlabeled ir_real student views)
     mic_prob:                float = 0.8
     mic_patch_size:          int   = 32
@@ -86,6 +87,8 @@ class AugConfig:
             raise ValueError("strong_aug must be a boolean")
         if not isinstance(self.strong_aug_erasing, bool):
             raise ValueError("strong_aug_erasing must be a boolean")
+        if not isinstance(self.strong_aug_stage1_only, bool):
+            raise ValueError("strong_aug_stage1_only must be a boolean")
         if type(self.mic_patch_size) is not int or self.mic_patch_size < 1:
             raise ValueError("mic_patch_size must be a positive integer")
         if (
