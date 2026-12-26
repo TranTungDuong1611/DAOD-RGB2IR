@@ -62,7 +62,9 @@ class KaggleNotebookTests(unittest.TestCase):
         expected_modules = {
             "config",
             "randommono_clahe_bezier",
+            "randommono_srd",
             "configs.randommono_clahe_bezier",
+            "configs.randommono_srd",
             "configs.saga",
             "configs.gan_bridge",
             "configs.distillation",
@@ -103,11 +105,30 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["workflow"], "gan_bridge")
         self.assertEqual(SETTINGS["teacher_mode"], defaults.teacher_mode)
         self.assertEqual(SETTINGS["intermediate_domain"], defaults.intermediate_domain)
+        self.assertEqual(SETTINGS["intermediate_domain"], "randommono_srd")
         self.assertEqual(SETTINGS["clahe_clip_limit"], defaults.randommono_clahe_bezier.clahe_clip_limit)
         self.assertEqual(SETTINGS["clahe_tile_grid_size"], defaults.randommono_clahe_bezier.clahe_tile_grid_size)
         self.assertEqual(SETTINGS["clahe_strength"], defaults.randommono_clahe_bezier.clahe_strength)
         self.assertEqual(SETTINGS["bezier_prob"], defaults.randommono_clahe_bezier.bezier_prob)
         self.assertEqual(SETTINGS["bezier_invert_prob"], defaults.randommono_clahe_bezier.bezier_invert_prob)
+        self.assertEqual(SETTINGS["srd_dirichlet_alpha"], defaults.randommono_srd.dirichlet_alpha)
+        self.assertEqual(SETTINGS["srd_denoise"], defaults.randommono_srd.denoise_enabled)
+        self.assertEqual(SETTINGS["srd_denoise_hh1_scale"], defaults.randommono_srd.denoise_hh1_scale)
+        self.assertEqual(SETTINGS["srd_denoise_edge1_scale"], defaults.randommono_srd.denoise_edge1_scale)
+        self.assertEqual(SETTINGS["srd_denoise_hh2_scale"], defaults.randommono_srd.denoise_hh2_scale)
+        self.assertEqual(SETTINGS["srd_rpsd_num_bins"], defaults.randommono_srd.rpsd_num_bins)
+        self.assertEqual(SETTINGS["srd_rpsd_gamma"], defaults.randommono_srd.rpsd_gamma)
+        self.assertEqual(SETTINGS["srd_rpsd_jitter_scale"], defaults.randommono_srd.rpsd_jitter_scale)
+        self.assertEqual(SETTINGS["srd_rpsd_g_min"], defaults.randommono_srd.rpsd_g_min)
+        self.assertEqual(SETTINGS["srd_rpsd_g_max"], defaults.randommono_srd.rpsd_g_max)
+        self.assertEqual(SETTINGS["srd_dc_blend"], defaults.randommono_srd.dc_blend)
+        self.assertEqual(SETTINGS["srd_dc_gamma_min"], defaults.randommono_srd.dc_gamma_min)
+        self.assertEqual(SETTINGS["srd_dc_gamma_max"], defaults.randommono_srd.dc_gamma_max)
+        self.assertEqual(SETTINGS["srd_dde_strength"], defaults.randommono_srd.dde_strength)
+        self.assertEqual(SETTINGS["srd_dde_gate_k"], defaults.randommono_srd.dde_gate_k)
+        self.assertEqual(SETTINGS["srd_dde_saturation"], defaults.randommono_srd.dde_saturation)
+        self.assertEqual(SETTINGS["srd_stats_max_samples"], defaults.randommono_srd.stats_max_samples)
+        self.assertEqual(SETTINGS["srd_stats_seed"], defaults.randommono_srd.stats_seed)
         self.assertEqual(SETTINGS["color_consistency_weight"], defaults.loss.color_consistency_weight)
         self.assertEqual(SETTINGS["gan_feature_consistency_weight"], defaults.loss.gan_feature_consistency_weight)
         self.assertEqual(
@@ -214,7 +235,12 @@ restored_cfg = example_flir.build_training_config(train_args)
 assert restored_cfg.distill.rgb_teacher.phase2 == (0.020, 0.35)
 assert cfg.workflow == "gan_bridge"
 assert cfg.teacher_mode == "two_teacher"
-assert cfg.intermediate_domain == "randommono_clahe_bezier"
+assert cfg.intermediate_domain == "randommono_srd"
+assert cfg.randommono_srd.dirichlet_alpha == 1.5
+assert cfg.randommono_srd.denoise_enabled is True
+assert cfg.randommono_srd.rpsd_num_bins == 48
+assert cfg.randommono_srd.dc_blend == 0.55
+assert cfg.randommono_srd.dde_strength == 0.55
 assert cfg.gan_bridge.checkpoint == "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth"
 assert cfg.gan_bridge.saga_student_alphas == (1.0, 0.0, 0.0, 0.0, 0.0)
 assert cfg.gan_bridge.saga_teacher_alphas == (1.0, 1.0, 0.0, 0.0, 0.0)

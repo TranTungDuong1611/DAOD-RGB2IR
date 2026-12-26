@@ -92,11 +92,21 @@ class RouteDataFlow:
                 teacher_images = self._get_saga_images(
                     geometric_images, geometric_targets, teacher_alpha,
                 )
-            else:
+            elif self.augmentor.intermediate_mode == "randommono_srd":
+                student_images, teacher_images = (
+                    self.augmentor.randommono_srd.make_views(
+                        geometric_images, (student_alpha, teacher_alpha),
+                    )
+                )
+            elif self.augmentor.intermediate_mode == "randommono_clahe_bezier":
                 student_images, teacher_images = (
                     self.augmentor.randommono_clahe_bezier.make_views(
                         geometric_images, (student_alpha, teacher_alpha),
                     )
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported intermediate domain mode: {self.augmentor.intermediate_mode}"
                 )
             if apply_strong:
                 student_images = self.augmentor.apply_strong_aug(

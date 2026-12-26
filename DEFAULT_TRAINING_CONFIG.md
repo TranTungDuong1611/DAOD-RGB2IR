@@ -27,7 +27,7 @@ Mọi tham số dưới đây đã được đặt làm **default** trong codeba
 
 Các thành phần cốt lõi của `feat/privileged-rgb-kd` được giữ nguyên hoàn toàn:
 - **Backbone & Head:** `fcos_resnet50_fpn`, `weights="DEFAULT"` (COCO pretrained), `trainable_backbone_layers=3`, `center_sampling_radius=1.5`, supervised `GIoU` box loss, `rgb_rfs_threshold=0.25`.
-- **Bridge & KD:** F-LSeSim GAN bridge (`10:0:0:0 → 5:3:2:0 → 3:3:3:1 → 2:2:4:2 → 2:1:3:4`), miền trung gian thuần `RandomMono → CLAHE → Bézier` (`α=0`), P3–P5 Spatial Cosine Object Feature Consistency (`3×3` ROIAlign, `s0=112`), Privileged Cross-Domain RGB KD trên `intermediate` & `ir_gan`, Dual-Teacher KD trên `ir_real`, Class-Balanced KD (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`).
+- **Bridge & KD:** F-LSeSim GAN bridge (`10:0:0:0 → 5:3:2:0 → 3:3:3:1 → 2:2:4:2 → 2:1:3:4`), miền trung gian mặc định trên nhánh `feat/spectral-intermediate-domain` là **`RandomMono-SRD`** (`intermediate_domain="randommono_srd"`: `Dirichlet α=1.5 → MAD Haar SWT Denoise → Pre-FFT Gamma-DC + 1D RPSD 48 bin → Noise-Gated DDE 0.55`, chọn lại được bản cũ `randommono_clahe_bezier` hoặc `saga` qua `--intermediate-domain`), P3–P5 Spatial Cosine Object Feature Consistency (`3×3` ROIAlign, `s0=112`), Privileged Cross-Domain RGB KD trên `intermediate` & `ir_gan`, Dual-Teacher KD trên `ir_real`, Class-Balanced KD (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`).
 
 ---
 
@@ -118,6 +118,8 @@ total_iters=12000 batch=4x1 lr=0.004 backbone_lr_mult=1 trainable_layers=3 stron
 Upload trực tiếp [notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb](notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb), gắn 2 dataset FLIR & F-LSeSim, bật GPU + Internet và nhấn **Run All** — toàn bộ `SETTINGS` đã khớp 100% cấu hình mặc định trên.
 
 ### 3.3. Cách tắt/ghi đè từng tham số khi cần ablation
+- Chọn lại miền trung gian cũ `RandomMono + CLAHE + Bézier`: `--intermediate-domain randommono_clahe_bezier`
+- Ablation tắt riêng bước lọc nhiễu `MAD Wavelet` trong `RandomMono-SRD`: `--no-srd-denoise`
 - Tắt `StrongAug` hoàn toàn: `--no-strong-aug`
 - Bật `StrongAug` cả 5 stage: `--strong-aug-all-stages`
 - Tắt riêng `RandomErasing` trong `StrongAug`: `--no-strong-aug-erasing`

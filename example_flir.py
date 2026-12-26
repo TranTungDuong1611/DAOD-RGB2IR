@@ -21,6 +21,7 @@ from config import (
     Phase,
     PseudoLabelEvalConfig,
     RandomMonoCLAHEBezierConfig,
+    RandomMonoSRDConfig,
     TrainLoaderConfig,
     TrainingConfig,
 )
@@ -125,6 +126,26 @@ def build_training_config(args) -> TrainingConfig:
             bezier_prob=args.bezier_prob,
             bezier_invert_prob=args.bezier_invert_prob,
         ),
+        randommono_srd=RandomMonoSRDConfig(
+            dirichlet_alpha=args.srd_dirichlet_alpha,
+            denoise_enabled=args.srd_denoise,
+            denoise_hh1_scale=args.srd_denoise_hh1_scale,
+            denoise_edge1_scale=args.srd_denoise_edge1_scale,
+            denoise_hh2_scale=args.srd_denoise_hh2_scale,
+            rpsd_num_bins=args.srd_rpsd_num_bins,
+            rpsd_gamma=args.srd_rpsd_gamma,
+            rpsd_jitter_scale=args.srd_rpsd_jitter_scale,
+            rpsd_g_min=args.srd_rpsd_g_min,
+            rpsd_g_max=args.srd_rpsd_g_max,
+            dc_blend=args.srd_dc_blend,
+            dc_gamma_min=args.srd_dc_gamma_min,
+            dc_gamma_max=args.srd_dc_gamma_max,
+            dde_strength=args.srd_dde_strength,
+            dde_gate_k=args.srd_dde_gate_k,
+            dde_saturation=args.srd_dde_saturation,
+            stats_max_samples=args.srd_stats_max_samples,
+            stats_seed=args.srd_stats_seed,
+        ),
         aug=AugConfig(
             hflip_prob=args.hflip_prob,
             blur_prob=args.blur_prob,
@@ -197,10 +218,19 @@ def main(args) -> None:
         config.aug.strong_aug_erasing,
         config.aug.strong_aug_stage1_only,
     )
+    domain_cfg = (
+        config.soft_saga
+        if config.intermediate_domain == "saga"
+        else (
+            config.randommono_srd
+            if config.intermediate_domain == "randommono_srd"
+            else config.randommono_clahe_bezier
+        )
+    )
     logger.info(
         "Intermediate domain: %s (%s)",
         config.intermediate_domain,
-        config.soft_saga if config.intermediate_domain == "saga" else config.randommono_clahe_bezier,
+        domain_cfg,
     )
     if (
         config.workflow in {"curriculum", "gan_bridge"}
@@ -258,7 +288,7 @@ def parse_args(argv=None):
     parser.add_argument("--data_root", required=True)
     parser.add_argument(
         "--intermediate-domain",
-        choices=("randommono_clahe_bezier", "saga"),
+        choices=("randommono_srd", "randommono_clahe_bezier", "saga"),
         default=defaults.intermediate_domain,
     )
     parser.add_argument(
@@ -285,6 +315,104 @@ def parse_args(argv=None):
         "--bezier-invert-prob",
         type=float,
         default=defaults.randommono_clahe_bezier.bezier_invert_prob,
+    )
+    parser.add_argument(
+        "--srd-dirichlet-alpha",
+        type=float,
+        default=defaults.randommono_srd.dirichlet_alpha,
+    )
+    parser.add_argument(
+        "--srd-denoise",
+        dest="srd_denoise",
+        action="store_true",
+        help="Enable MAD adaptive wavelet denoising inside RandomMono-SRD",
+    )
+    parser.add_argument(
+        "--no-srd-denoise",
+        dest="srd_denoise",
+        action="store_false",
+        help="Disable MAD adaptive wavelet denoising inside RandomMono-SRD (ablation)",
+    )
+    parser.set_defaults(srd_denoise=defaults.randommono_srd.denoise_enabled)
+    parser.add_argument(
+        "--srd-denoise-hh1-scale",
+        type=float,
+        default=defaults.randommono_srd.denoise_hh1_scale,
+    )
+    parser.add_argument(
+        "--srd-denoise-edge1-scale",
+        type=float,
+        default=defaults.randommono_srd.denoise_edge1_scale,
+    )
+    parser.add_argument(
+        "--srd-denoise-hh2-scale",
+        type=float,
+        default=defaults.randommono_srd.denoise_hh2_scale,
+    )
+    parser.add_argument(
+        "--srd-rpsd-num-bins",
+        type=int,
+        default=defaults.randommono_srd.rpsd_num_bins,
+    )
+    parser.add_argument(
+        "--srd-rpsd-gamma",
+        type=float,
+        default=defaults.randommono_srd.rpsd_gamma,
+    )
+    parser.add_argument(
+        "--srd-rpsd-jitter-scale",
+        type=float,
+        default=defaults.randommono_srd.rpsd_jitter_scale,
+    )
+    parser.add_argument(
+        "--srd-rpsd-g-min",
+        type=float,
+        default=defaults.randommono_srd.rpsd_g_min,
+    )
+    parser.add_argument(
+        "--srd-rpsd-g-max",
+        type=float,
+        default=defaults.randommono_srd.rpsd_g_max,
+    )
+    parser.add_argument(
+        "--srd-dc-blend",
+        type=float,
+        default=defaults.randommono_srd.dc_blend,
+    )
+    parser.add_argument(
+        "--srd-dc-gamma-min",
+        type=float,
+        default=defaults.randommono_srd.dc_gamma_min,
+    )
+    parser.add_argument(
+        "--srd-dc-gamma-max",
+        type=float,
+        default=defaults.randommono_srd.dc_gamma_max,
+    )
+    parser.add_argument(
+        "--srd-dde-strength",
+        type=float,
+        default=defaults.randommono_srd.dde_strength,
+    )
+    parser.add_argument(
+        "--srd-dde-gate-k",
+        type=float,
+        default=defaults.randommono_srd.dde_gate_k,
+    )
+    parser.add_argument(
+        "--srd-dde-saturation",
+        type=float,
+        default=defaults.randommono_srd.dde_saturation,
+    )
+    parser.add_argument(
+        "--srd-stats-max-samples",
+        type=int,
+        default=defaults.randommono_srd.stats_max_samples,
+    )
+    parser.add_argument(
+        "--srd-stats-seed",
+        type=int,
+        default=defaults.randommono_srd.stats_seed,
     )
     parser.add_argument("--output_dir", default=defaults.output_dir)
     parser.add_argument("--total_iters", type=int, default=defaults.total_iters)

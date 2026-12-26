@@ -19,6 +19,7 @@ import textwrap
 ROOT_MODULES = (
     "config",
     "randommono_clahe_bezier",
+    "randommono_srd",
     "saga",
     "evaluator",
     "optimization",
@@ -152,7 +153,7 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_12k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_spectral_srd_12k",
         "total_iters": defaults.total_iters,
         "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
@@ -170,6 +171,24 @@ def build_default_settings(project_root=None):
         "clahe_strength": defaults.randommono_clahe_bezier.clahe_strength,
         "bezier_prob": defaults.randommono_clahe_bezier.bezier_prob,
         "bezier_invert_prob": defaults.randommono_clahe_bezier.bezier_invert_prob,
+        "srd_dirichlet_alpha": defaults.randommono_srd.dirichlet_alpha,
+        "srd_denoise": defaults.randommono_srd.denoise_enabled,
+        "srd_denoise_hh1_scale": defaults.randommono_srd.denoise_hh1_scale,
+        "srd_denoise_edge1_scale": defaults.randommono_srd.denoise_edge1_scale,
+        "srd_denoise_hh2_scale": defaults.randommono_srd.denoise_hh2_scale,
+        "srd_rpsd_num_bins": defaults.randommono_srd.rpsd_num_bins,
+        "srd_rpsd_gamma": defaults.randommono_srd.rpsd_gamma,
+        "srd_rpsd_jitter_scale": defaults.randommono_srd.rpsd_jitter_scale,
+        "srd_rpsd_g_min": defaults.randommono_srd.rpsd_g_min,
+        "srd_rpsd_g_max": defaults.randommono_srd.rpsd_g_max,
+        "srd_dc_blend": defaults.randommono_srd.dc_blend,
+        "srd_dc_gamma_min": defaults.randommono_srd.dc_gamma_min,
+        "srd_dc_gamma_max": defaults.randommono_srd.dc_gamma_max,
+        "srd_dde_strength": defaults.randommono_srd.dde_strength,
+        "srd_dde_gate_k": defaults.randommono_srd.dde_gate_k,
+        "srd_dde_saturation": defaults.randommono_srd.dde_saturation,
+        "srd_stats_max_samples": defaults.randommono_srd.stats_max_samples,
+        "srd_stats_seed": defaults.randommono_srd.stats_seed,
         "color_consistency_weight": defaults.loss.color_consistency_weight,
         "gan_feature_consistency_weight": defaults.loss.gan_feature_consistency_weight,
         "feature_consistency_stage5_scale": defaults.loss.feature_consistency_stage5_scale,
@@ -303,21 +322,24 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         effective_settings.update(settings_overrides)
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Pure RandomMono/CLAHE/Bézier + P3-P5 Feature Consistency (12k)
+        # FLIR: F-LSeSim GAN Bridge + RandomMono-SRD Spectral Intermediate Domain + P3-P5 Feature Consistency (12k)
 
         Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
         and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU**,
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/privileged-rgb-kd`.
+        Branch: `feat/spectral-intermediate-domain` (synced with `feat/privileged-rgb-kd` `c8ca984` defaults).
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
         - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 12,000 iterations):**
           Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`3.5k`) → Stage 4 `2:2:4:2` (`3.0k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `1500 / 3500 / 7000 / 10000 / 12000`.
         - **Privileged Cross-Domain RGB KD (0 extra forward passes):** reuses `T_rgb(pure RGB)` predictions already computed for feature consistency via a convex blend `(1 - w) * KD(T_ir) + w * KD(T_rgb(RGB))` on `intermediate` Stages 3–5 (`w = (0, 0, 0.4, 0.3, 0.2)`) and `ir_gan` Stages 2–5 (`w = (0, 0.4, 0.3, 0.2, 0.1)`); Stage 2 `intermediate` already uses 100% `T_rgb(RGB)`; EMA updates `T_ir` only.
         - **Dual-Teacher KD on `ir_real`:** both `T_ir` and `T_rgb` distill student on clean real IR using IR-domain thresholds with convex stage weights `T_rgb = (0, 0, 0.5, 0.4, 0.3)` / `T_ir = 1 - T_rgb`; EMA updates `T_ir` only.
         - **Small-object & rare-class (`bicycle`) upgrades:** `center_sampling_radius=1.5`, supervised `GIoU` box loss, class-balanced KD top-K (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`), and source-only RGB RFS (`t=0.25`).
-        - **Pure intermediate domain (`α=0`):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`.
+        - **Selectable intermediate domain (`α=0`, default `randommono_srd`):**
+          - **`randommono_srd` (default):** pure-PyTorch GPU `RandomMono (Dirichlet α=1.5) → MAD Adaptive Haar SWT Denoise → Pre-FFT Gamma-Anchored DC + Target-Calibrated 1D Radial PSD (48 bins fitted once on disjoint unlabeled ir_train) → Noise-Gated DDE (0.55)`. Toggle `srd_denoise=False` for denoising ablation.
+          - **`randommono_clahe_bezier` (legacy baseline):** `RandomMono → CLAHE (2.0, 8×8, s=0.5) → Random Bézier Dương (p=0.8, invert=0.0)`. Switch cleanly via `SETTINGS["intermediate_domain"]`.
+          - **`saga`:** legacy GT-box SoftSAGA.
           At Stage 2, `T_rgb` sees pure RGB (`α=1`) and reuses 1 forward pass for both KD and feature consistency.
         - **FPN-Level Spatial Cosine Object Feature Consistency (Stages 2–4, `×0.5` in Stage 5):**
           canonical FPN level assignment (`s0=112`: P3 `<112`, P4 `[112,224)`, P5 `>=224` + active-level normalization), `3×3` spatial grid ROIAlign, and cosine distance (`intermediate → T_rgb(rgb)` `weight=0.5`, `ir_gan → T_rgb(rgb)` `weight=0.25`); teachers remain frozen EMA.
@@ -349,16 +371,17 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` (12k schedule: `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`,
-        Stage-1-only `StrongAug`, `min_lr_ratio=0.1`, `backbone_lr_mult=1.0`, `grad_accum_steps=1`)
-        with Kaggle FLIR and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`,
-        including auto-unpacked Kaggle checkpoint directories). `workers=0` is required for in-memory
-        embedded modules. `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004`
-        (`0.016 * 4/16`). All upgrades remain cleanly toggleable via `strong_aug`,
-        `strong_aug_erasing`, `strong_aug_stage1_only`, `grad_accum_steps`, `min_lr_ratio`, and
-        `backbone_lr_mult` + `trainable_backbone_layers`. `eval_model_key="all"` evaluates `student`,
-        `ir_teacher`, and `rgb_teacher` automatically after training. Set `resume` to continue an
-        interrupted run, or keep `None` to train from scratch.
+        Defaults preserve every hyperparameter of `feat/privileged-rgb-kd` (`c8ca984`: 12k schedule
+        `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`, Stage-1-only `StrongAug`, `min_lr_ratio=0.1`,
+        `backbone_lr_mult=1.0`, `grad_accum_steps=1`), changing only `intermediate_domain` to
+        `"randommono_srd"`. Switch back to `"randommono_clahe_bezier"` (or `"saga"`) directly in
+        `SETTINGS["intermediate_domain"]` for apples-to-apples ablations.
+        Kaggle FLIR and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`,
+        including auto-unpacked Kaggle checkpoint directories) are preconfigured. `workers=0` is
+        required for in-memory embedded modules. `batch_size=4` with `grad_accum_steps=1` auto-scales
+        LR to `0.004` (`0.016 * 4/16`). `eval_model_key="all"` evaluates `student`, `ir_teacher`,
+        and `rgb_teacher` automatically after training. Set `resume` to continue an interrupted run,
+        or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
         _cell("SETTINGS = " + pprint.pformat(effective_settings, sort_dicts=False, width=95) + "\n", "settings"),
         _cell('''
@@ -452,7 +475,7 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/privileged-rgb-kd",
+            "flir_base_ref": "feat/spectral-intermediate-domain",
         },
         "cells": cells,
     }

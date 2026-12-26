@@ -11,6 +11,7 @@ from .loss import LossConfig
 from .gan_bridge import BridgeScheduleConfig, GANBridgeConfig
 from .model import FCOSModelConfig
 from .randommono_clahe_bezier import RandomMonoCLAHEBezierConfig
+from .randommono_srd import RandomMonoSRDConfig
 from .saga import SoftSAGAConfig
 from .types import Phase
 
@@ -99,6 +100,9 @@ class TrainingConfig:
     randommono_clahe_bezier: RandomMonoCLAHEBezierConfig = field(
         default_factory=RandomMonoCLAHEBezierConfig
     )
+    randommono_srd: RandomMonoSRDConfig = field(
+        default_factory=RandomMonoSRDConfig
+    )
     mid_routing: MidRoutingConfig = field(default_factory=MidRoutingConfig)
     aug: AugConfig = field(default_factory=AugConfig)
     curriculum: CurriculumConfig = field(default_factory=CurriculumConfig)
@@ -119,7 +123,7 @@ class TrainingConfig:
     output_dir: str = "./output_flir"
     workflow: str = "curriculum"
     teacher_mode: str = "two_teacher"
-    intermediate_domain: str = "randommono_clahe_bezier"
+    intermediate_domain: str = "randommono_srd"
     eval_period: int = 500
     eval_iou_thresholds: Tuple[float, ...] = (0.5,)
     eval_interp: str = "voc11"
@@ -141,8 +145,10 @@ class TrainingConfig:
             raise ValueError("workflow must be 'curriculum', 'rgb_baseline' or 'gan_bridge'")
         if self.teacher_mode not in {"rgb", "ir", "two_teacher"}:
             raise ValueError("teacher_mode must be 'rgb', 'ir', or 'two_teacher'")
-        if self.intermediate_domain not in {"randommono_clahe_bezier", "saga"}:
-            raise ValueError("intermediate_domain must be 'randommono_clahe_bezier' or 'saga'")
+        if self.intermediate_domain not in {"randommono_srd", "randommono_clahe_bezier", "saga"}:
+            raise ValueError(
+                "intermediate_domain must be 'randommono_srd', 'randommono_clahe_bezier', or 'saga'"
+            )
         if self.optimizer.base_lr is None:
             effective_batch_size = self.loader.train.batch_size * self.grad_accum_steps
             self.optimizer.base_lr = (

@@ -40,8 +40,11 @@ class IntermediateDomainConfigTests(unittest.TestCase):
         self.assertEqual(cfg.bezier_invert_prob, 0.0)
 
         train_cfg = TrainingConfig()
-        self.assertEqual(train_cfg.intermediate_domain, "randommono_clahe_bezier")
+        self.assertEqual(train_cfg.intermediate_domain, "randommono_srd")
         self.assertEqual(train_cfg.randommono_clahe_bezier, cfg)
+
+        clahe_train_cfg = TrainingConfig(intermediate_domain="randommono_clahe_bezier")
+        self.assertEqual(clahe_train_cfg.intermediate_domain, "randommono_clahe_bezier")
 
         saga_train_cfg = TrainingConfig(intermediate_domain="saga")
         self.assertEqual(saga_train_cfg.intermediate_domain, "saga")
@@ -249,6 +252,7 @@ class RandomMonoCLAHEBezierTests(unittest.TestCase):
     def test_route_data_flow_is_invariant_to_gt_boxes_in_default_mode(self):
         image = torch.rand(1, 3, 24, 24)
         config = TrainingConfig(
+            intermediate_domain="randommono_clahe_bezier",
             aug=AugConfig(hflip_prob=0.0, blur_prob=0.0, brightness_prob=0.0, contrast_prob=0.0, strong_aug=False),
         )
         t_with_box = {"boxes": torch.tensor([[2.0, 2.0, 14.0, 14.0]]), "labels": torch.tensor([0])}

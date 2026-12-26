@@ -6,6 +6,7 @@ import torchvision.transforms.functional as TF
 from typing import List, Dict, Optional, Tuple
 
 from randommono_clahe_bezier import RandomMonoCLAHEBezier
+from randommono_srd import RandomMonoSRD
 from saga import SoftSAGA
 
 def default_rgb_transform() -> T.Compose:
@@ -35,6 +36,9 @@ class StudentAugmentor:
         self.saga = SoftSAGA()
         self.randommono_clahe_bezier = RandomMonoCLAHEBezier(
             config.randommono_clahe_bezier
+        )
+        self.randommono_srd = RandomMonoSRD(
+            config.randommono_srd
         )
         self._strong_color_jitter = T.ColorJitter(
             brightness=0.4, contrast=0.4, saturation=0.4, hue=0.1

@@ -20,6 +20,9 @@ from configs.saga import (
 from configs.randommono_clahe_bezier import (
     RandomMonoCLAHEBezierConfig,
 )
+from configs.randommono_srd import (
+    RandomMonoSRDConfig,
+)
 from configs.distillation import (
     TeacherSchedule,
     DistillConfig,
@@ -52,6 +55,7 @@ __all__ = [
     'EMAConfig',
     'SoftSAGAConfig',
     'RandomMonoCLAHEBezierConfig',
+    'RandomMonoSRDConfig',
     'StepRouting',
     'MidRoutingConfig',
     'AugConfig',
