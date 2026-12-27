@@ -28,6 +28,7 @@ from randommono_srd import (
     apply_noise_gated_dde,
     apply_rpsd_on_mono,
     compute_radial_log_amp,
+    detect_letterbox_masks,
     estimate_mad_noise_hh1,
     fit_target_ir_spectral_stats_from_paths,
     fit_target_ir_spectral_stats_from_tensors,
@@ -193,6 +194,52 @@ class RandomMonoSRDCoreMathTests(unittest.TestCase):
         bg_std_before = noisy[0, 0, :14, :14].std().item()
         bg_std_after = boosted[0, 0, :14, :14].std().item()
         self.assertLess(bg_std_after, bg_std_before * 1.15)
+
+    def test_letterbox_masks_isolate_warped_black_borders_without_touching_interior_shadows(self):
+        # 30% left/right black padding + an interior 8x8 pitch-black shadow inside the scene.
+        img = torch.full((1, 3, 64, 100), 0.30)
+        img[:, :, :, :15] = 0.0
+        img[:, :, :, 85:] = 0.0
+        img[:, :, 28:36, 46:54] = 0.0  # genuine interior shadow
+
+        border_pad, interior_mask = detect_letterbox_masks(img)
+        self.assertTrue(bool(border_pad[0, 0, :, :15].all()))
+        self.assertTrue(bool(border_pad[0, 0, :, 85:].all()))
+        # Interior dark shadow is NOT border-connected, so it must stay valid (not padding!).
+        self.assertFalse(bool(border_pad[0, 0, 28:36, 46:54].any()))
+        # Eroded interior excludes both padding and the 2px transition strip next to it.
+        self.assertFalse(bool(interior_mask[0, 0, :, :17].any()))
+        self.assertFalse(bool(interior_mask[0, 0, :, 83:].any()))
+        self.assertTrue(bool(interior_mask[0, 0, :, 18:82].all()))
+
+    def test_letterbox_night_image_preserves_true_mad_noise_and_avoids_overbright_sky(self):
+        torch.manual_seed(99)
+        # Noisy night scene with 30% left/right black warp padding (like FLIR_07748).
+        scene = (0.28 + 0.03 * torch.randn(1, 3, 64, 100)).clamp(0.05, 0.95)
+        padded = scene.clone()
+        padded[:, :, :, :15] = 0.0
+        padded[:, :, :, 85:] = 0.0
+
+        border_pad, interior_mask = detect_letterbox_masks(padded)
+        sigma_unmasked = estimate_mad_noise_hh1(padded[:, :1]).item()
+        sigma_masked = estimate_mad_noise_hh1(padded[:, :1], valid_mask=interior_mask).item()
+        sigma_true = estimate_mad_noise_hh1(scene[:, :1]).item()
+        # Unmasked MAD severely underestimates noise due to 30% zero padding; masked MAD matches truth.
+        self.assertLess(sigma_unmasked, sigma_true * 0.75)
+        self.assertAlmostEqual(sigma_masked, sigma_true, delta=0.005)
+
+        stats = _make_synthetic_ir_stats(48)
+        bridge = RandomMonoSRD(stats=stats)
+        torch.manual_seed(42)
+        (out_padded,) = bridge.make_views(padded, (0.0,))
+        # Black padding borders stay cleanly at 0.0 (zero gray bleed).
+        self.assertEqual(out_padded[0, 0, :, :15].max().item(), 0.0)
+        self.assertEqual(out_padded[0, 0, :, 85:].max().item(), 0.0)
+        # Interior night sky is denoised cleanly and NOT over-lifted past 0.45.
+        interior_mean = out_padded[0, 0, :, 20:80].mean().item()
+        interior_mad = estimate_mad_noise_hh1(out_padded[:, :1], valid_mask=interior_mask).item()
+        self.assertLess(interior_mean, 0.44)
+        self.assertLess(interior_mad, sigma_true * 0.65)
 
 
 class RandomMonoSRDBridgeAndIntegrationTests(unittest.TestCase):

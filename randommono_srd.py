@@ -97,11 +97,103 @@ def sample_random_mono(
     return mono, weights
 
 
-def estimate_mad_noise_hh1(mono_b1hw: torch.Tensor) -> torch.Tensor:
+def detect_letterbox_masks(
+    img_bchw: torch.Tensor,
+    *,
+    black_thresh: float = 2.0 / 255.0,
+    erode_radius: int = 2,
+    min_valid_fraction: float = 0.10,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Detect border-connected black warp/letterbox padding and eroded valid-interior mask.
+
+    Uses exact 4-edge monotonic prefix scans (left/right/top/bottom cumprod) on pixels where
+    all channels are <= black_thresh, so genuine dark objects/shadows inside the scene are
+    never mistakenly flagged as padding.
+
+    Returns:
+        border_pad: [B, 1, H, W] bool — True on border-connected black padding slabs.
+        interior_mask: [B, 1, H, W] bool — valid image content eroded away from border_pad
+            by erode_radius pixels (safe for MAD noise and Gamma-DC mean estimation).
+    """
+    batch_size, _, h, w = img_bchw.shape
+    is_black = img_bchw.float().max(dim=1, keepdim=True).values <= float(black_thresh)
+
+    # Exact 4-edge ray-connected black mask: captures left/right/top/bottom strips and
+    # slanted homography warp trapezoids without ever touching interior dark regions.
+    from_left = is_black.to(torch.int8).cumprod(dim=-1).bool()
+    from_right = is_black.flip(-1).to(torch.int8).cumprod(dim=-1).flip(-1).bool()
+    from_top = is_black.to(torch.int8).cumprod(dim=-2).bool()
+    from_bottom = is_black.flip(-2).to(torch.int8).cumprod(dim=-2).flip(-2).bool()
+    border_pad = from_left | from_right | from_top | from_bottom
+
+    # Guard against degenerate all-black synthetic tensors.
+    for i in range(batch_size):
+        if float(border_pad[i].float().mean().item()) > (1.0 - min_valid_fraction):
+            border_pad[i] = False
+
+    valid_content = ~border_pad
+    if erode_radius > 0 and min(h, w) > 2 * erode_radius and bool(border_pad.any()):
+        k = 2 * int(erode_radius) + 1
+        # Zero padding on max_pool2d ensures only transitions touching actual border_pad
+        # pixels are eroded; genuine non-padded image edges remain intact.
+        dilated_pad = F.max_pool2d(
+            border_pad.float(), kernel_size=k, stride=1, padding=int(erode_radius)
+        ) > 0.5
+        interior_mask = ~dilated_pad
+    else:
+        interior_mask = valid_content.clone()
+
+    for i in range(batch_size):
+        if float(interior_mask[i].float().mean().item()) < min_valid_fraction:
+            if float(valid_content[i].float().mean().item()) >= min_valid_fraction:
+                interior_mask[i] = valid_content[i]
+            else:
+                interior_mask[i] = True
+
+    return border_pad, interior_mask
+
+
+def _masked_abs_median(tensor_b1hw: torch.Tensor, valid_mask: Optional[torch.Tensor]) -> torch.Tensor:
+    """Compute per-image median of |tensor| strictly over valid_mask when provided."""
+    batch_size = tensor_b1hw.shape[0]
+    abs_t = tensor_b1hw.abs()
+    if valid_mask is None or bool(valid_mask.all()):
+        return abs_t.reshape(batch_size, -1).median(dim=1).values
+    vals = []
+    for i in range(batch_size):
+        m = valid_mask[i, 0]
+        if bool(m.any()):
+            vals.append(abs_t[i, 0][m].median())
+        else:
+            vals.append(abs_t[i, 0].reshape(-1).median())
+    return torch.stack(vals, dim=0)
+
+
+def _masked_mean_sq(tensor_b1hw: torch.Tensor, valid_mask: Optional[torch.Tensor]) -> torch.Tensor:
+    """Compute per-image mean of tensor^2 strictly over valid_mask when provided."""
+    batch_size = tensor_b1hw.shape[0]
+    sq_t = tensor_b1hw.pow(2)
+    if valid_mask is None or bool(valid_mask.all()):
+        return sq_t.mean(dim=(-2, -1)).squeeze(1)
+    vals = []
+    for i in range(batch_size):
+        m = valid_mask[i, 0]
+        if bool(m.any()):
+            vals.append(sq_t[i, 0][m].mean())
+        else:
+            vals.append(sq_t[i, 0].mean())
+    return torch.stack(vals, dim=0)
+
+
+def estimate_mad_noise_hh1(
+    mono_b1hw: torch.Tensor,
+    *,
+    valid_mask: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
     """Estimate per-image sensor noise std via Donoho-Johnstone MAD on level-1 HH subband."""
     _, dets, pad = swt2d(mono_b1hw, levels=1)
     hh1 = dets[0][2][..., pad:-pad, pad:-pad]
-    return hh1.abs().reshape(mono_b1hw.shape[0], -1).median(dim=1).values / 0.6745
+    return _masked_abs_median(hh1, valid_mask) / 0.6745
 
 
 def _soft_threshold(x: torch.Tensor, tau: torch.Tensor) -> torch.Tensor:
@@ -114,19 +206,20 @@ def apply_mad_wavelet_denoise(
     hh1_scale: float = 1.5,
     edge1_scale: float = 0.70,
     hh2_scale: float = 0.90,
+    valid_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Adaptive BayesShrink soft-thresholding on 2-level zero-phase Haar SWT."""
     batch_size = mono_b1hw.shape[0]
     ll, dets, pad = swt2d(mono_b1hw, levels=2)
     hh1_crop = dets[0][2][..., pad:-pad, pad:-pad]
-    sigma_n1 = hh1_crop.abs().reshape(batch_size, -1).median(dim=1).values / 0.6745
+    sigma_n1 = _masked_abs_median(hh1_crop, valid_mask) / 0.6745
     sigma_n2 = 0.65 * sigma_n1
 
     def _shrink(band: torch.Tensor, sigma_n: torch.Tensor, scale: float, max_mult: float) -> torch.Tensor:
         if scale <= 0.0:
             return band
         bc = band[..., pad:-pad, pad:-pad]
-        var_y = bc.pow(2).mean(dim=(-2, -1)).squeeze(1)
+        var_y = _masked_mean_sq(bc, valid_mask)
         var_n = sigma_n.pow(2)
         sigma_x = (var_y - var_n).clamp_min(0.0).sqrt()
         tau = torch.minimum(scale * var_n / sigma_x.clamp_min(1e-5), max_mult * sigma_n)
@@ -365,6 +458,8 @@ def apply_rpsd_on_mono(
     dc_blend: float = 0.55,
     dc_gamma_min: float = 0.65,
     dc_gamma_max: float = 1.55,
+    valid_mask: Optional[torch.Tensor] = None,
+    border_pad_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Apply Pre-FFT Gamma-Anchored DC alignment followed by 1D Radial PSD matching."""
     batch_size, _, h, w = mono_b1hw.shape
@@ -375,14 +470,20 @@ def apply_rpsd_on_mono(
 
     # 1) Pre-FFT Gamma-Anchored DC alignment keeps pure dark night pixels anchored at 0
     #    and bright highlights at 1 without distorting the post-RPSD amplitude curve.
+    #    Mean intensity is measured strictly over valid_mask so warped black letterbox
+    #    borders never drag src_m downward and over-brighten night skies.
     work = mono_b1hw.float().clamp(0.0, 1.0).clone()
+    has_border = border_pad_mask is not None and bool(border_pad_mask.any())
     if dc_blend > 0.0:
         xi_dc = torch.randn((batch_size,), device=device, dtype=torch.float32).clamp(-1.5, 1.5)
         tgt_means = (
             float(stats.img_mean_mu) + float(jitter_scale) * xi_dc * float(stats.img_mean_std)
         ).clamp(0.25, 0.78)
         for i in range(batch_size):
-            src_m = float(work[i, 0].mean().item())
+            if valid_mask is not None and bool(valid_mask[i, 0].any()):
+                src_m = float(work[i, 0][valid_mask[i, 0]].mean().item())
+            else:
+                src_m = float(work[i, 0].mean().item())
             if 0.04 < src_m < 0.96:
                 eff_tgt = max(
                     0.05,
@@ -393,12 +494,30 @@ def apply_rpsd_on_mono(
                     min(dc_gamma_max, math.log(eff_tgt) / math.log(src_m)),
                 )
                 work[i, 0] = work[i, 0].clamp_min(1e-6).pow(gamma_dc).clamp(0.0, 1.0)
+                if has_border and bool(border_pad_mask[i, 0].any()):
+                    work[i, 0] = torch.where(
+                        border_pad_mask[i, 0], torch.zeros_like(work[i, 0]), work[i, 0]
+                    )
 
     if gamma <= 0.0 or h * w <= 1:
         return work
 
+    # Neutralize border-connected padding slabs with the interior mean before FFT so the
+    # artificial cliff between black padding and image content does not corrupt the 1D PSD
+    # or induce vertical ringing stripes; padding is restored to 0.0 right after IFFT.
+    fft_work = work
+    if has_border:
+        fft_work = work.clone()
+        for i in range(batch_size):
+            if bool(border_pad_mask[i, 0].any()):
+                if valid_mask is not None and bool(valid_mask[i, 0].any()):
+                    fill_val = work[i, 0][valid_mask[i, 0]].mean()
+                else:
+                    fill_val = work[i, 0][~border_pad_mask[i, 0]].mean()
+                fft_work[i, 0] = torch.where(border_pad_mask[i, 0], fill_val, work[i, 0])
+
     # 2) Target-calibrated smooth 1D radial PSD matching (amplitude only; 100% phase preserved).
-    src_prof, _ = compute_radial_log_amp(work, num_bins=num_bins)
+    src_prof, _ = compute_radial_log_amp(fft_work, num_bins=num_bins)
     xi = _smooth_1d(
         torch.randn((batch_size, num_bins), device=device, dtype=torch.float32).clamp(-1.5, 1.5),
         kernel_size=5,
@@ -419,9 +538,11 @@ def apply_rpsd_on_mono(
     g2d = gain_1d[:, idx_lo] * (1.0 - frac).unsqueeze(0) + gain_1d[:, idx_hi] * frac.unsqueeze(0)
     g2d = torch.where(dc_mask.unsqueeze(0), torch.ones_like(g2d), g2d)
 
-    spec = torch.fft.rfft2(work[:, 0])
-    rec = torch.fft.irfft2(spec * g2d, s=(h, w)).clamp(0.0, 1.0)
-    return rec.unsqueeze(1)
+    spec = torch.fft.rfft2(fft_work[:, 0])
+    rec = torch.fft.irfft2(spec * g2d, s=(h, w)).clamp(0.0, 1.0).unsqueeze(1)
+    if has_border:
+        rec = torch.where(border_pad_mask, torch.zeros_like(rec), rec)
+    return rec
 
 
 def apply_noise_gated_dde(
@@ -430,6 +551,7 @@ def apply_noise_gated_dde(
     strength: float = 0.55,
     gate_k: float = 2.5,
     saturation: float = 0.14,
+    valid_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Boost above-noise horizontal/vertical edges (LH/HL) with saturation tapering."""
     if strength <= 0.0:
@@ -437,7 +559,7 @@ def apply_noise_gated_dde(
     batch_size = mono_b1hw.shape[0]
     ll, dets, pad = swt2d(mono_b1hw, levels=2)
     hh1_crop = dets[0][2][..., pad:-pad, pad:-pad]
-    sigma_n1 = (hh1_crop.abs().reshape(batch_size, -1).median(dim=1).values / 0.6745).clamp_min(1e-4)
+    sigma_n1 = (_masked_abs_median(hh1_crop, valid_mask) / 0.6745).clamp_min(1e-4)
     sigma_n2 = 0.65 * sigma_n1
 
     def _boost(band: torch.Tensor, sigma_n: torch.Tensor, lvl_strength: float) -> torch.Tensor:
@@ -496,6 +618,8 @@ class RandomMonoSRD:
     def _transform_batch_endpoint(self, batch_bchw: torch.Tensor) -> torch.Tensor:
         cfg = self.config
         with torch.no_grad():
+            border_pad, interior_mask = detect_letterbox_masks(batch_bchw)
+            has_border = bool(border_pad.any())
             mono, _ = sample_random_mono(batch_bchw, dirichlet_alpha=cfg.dirichlet_alpha)
             cur = mono
             if cfg.denoise_enabled:
@@ -504,6 +628,7 @@ class RandomMonoSRD:
                     hh1_scale=cfg.denoise_hh1_scale,
                     edge1_scale=cfg.denoise_edge1_scale,
                     hh2_scale=cfg.denoise_hh2_scale,
+                    valid_mask=interior_mask if has_border else None,
                 )
             if self._stats is not None:
                 cur = apply_rpsd_on_mono(
@@ -516,6 +641,8 @@ class RandomMonoSRD:
                     dc_blend=cfg.dc_blend,
                     dc_gamma_min=cfg.dc_gamma_min,
                     dc_gamma_max=cfg.dc_gamma_max,
+                    valid_mask=interior_mask if has_border else None,
+                    border_pad_mask=border_pad if has_border else None,
                 )
             if cfg.dde_strength > 0.0:
                 cur = apply_noise_gated_dde(
@@ -523,7 +650,10 @@ class RandomMonoSRD:
                     strength=cfg.dde_strength,
                     gate_k=cfg.dde_gate_k,
                     saturation=cfg.dde_saturation,
+                    valid_mask=interior_mask if has_border else None,
                 )
+            if has_border:
+                cur = torch.where(border_pad, torch.zeros_like(cur), cur)
             return cur.clamp(0.0, 1.0).repeat(1, 3, 1, 1)
 
     def make_views(self, images, alphas: Sequence[float]):
@@ -599,6 +729,7 @@ __all__ = [
     "apply_noise_gated_dde",
     "apply_rpsd_on_mono",
     "compute_radial_log_amp",
+    "detect_letterbox_masks",
     "estimate_mad_noise_hh1",
     "fit_target_ir_spectral_stats_from_paths",
     "fit_target_ir_spectral_stats_from_tensors",
