@@ -64,12 +64,26 @@ def _is_backbone_body_param(name: str) -> bool:
     )
 
 
-def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.SGD:
-    """Build D3T-style SGD over every trainable student parameter exactly once."""
+def build_optimizer(
+    model: nn.Module,
+    config: TrainingConfig,
+    *,
+    extra_modules=(),
+) -> torch.optim.SGD:
+    """Build D3T-style SGD over every trainable student (and optional auxiliary) parameter once."""
 
     settings = config.optimizer
+    extra_params = [
+        parameter
+        for module in extra_modules
+        if module is not None
+        for parameter in module.parameters()
+        if parameter.requires_grad
+    ]
     if settings.backbone_lr_mult == 1.0:
-        parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
+        parameters = [
+            parameter for parameter in model.parameters() if parameter.requires_grad
+        ] + extra_params
         if not parameters:
             raise ValueError("student model has no trainable parameters")
         return torch.optim.SGD(
@@ -88,6 +102,7 @@ def build_optimizer(model: nn.Module, config: TrainingConfig) -> torch.optim.SGD
             backbone_body_params.append(parameter)
         else:
             other_params.append(parameter)
+    other_params.extend(extra_params)
 
     param_groups = []
     if other_params:

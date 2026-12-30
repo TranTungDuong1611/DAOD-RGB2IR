@@ -34,11 +34,15 @@ class CurriculumDomainAdaptationTrainer:
         scheduler: Any,
         evaluator: Any = None,
         lr_scheduler: Any = None,
+        clean_rgb_teacher: Optional[nn.Module] = None,
+        fc_projector: Optional[nn.Module] = None,
     ) -> None:
         """Receive prepared models and an optimizer bound after device placement."""
         self.student = student
         self.rgb_teacher = rgb_teacher
         self.ir_teacher = ir_teacher
+        self.clean_rgb_teacher = clean_rgb_teacher
+        self.fc_projector = fc_projector
         self.optimizer = optimizer
         self.config = config
         self.device = torch.device(config.device)
@@ -77,6 +81,10 @@ class CurriculumDomainAdaptationTrainer:
 
     def train_one_iteration(self) -> Dict[str, Any]:
         self.student.train()
+        if self.fc_projector is not None:
+            self.fc_projector.train()
+        if self.clean_rgb_teacher is not None:
+            self.clean_rgb_teacher.eval()
         plan = resolve_step(
             self.config, self.scheduler, self.global_step,
             ema_initialized=self.ema_initialized,
@@ -168,7 +176,17 @@ class CurriculumDomainAdaptationTrainer:
             # Each teacher consumes the paired view with the student's resize.
             rgb_reference_output = None
             for (teacher_name, settings), teacher_weight in zip(plan.distillation, teacher_weights):
-                teacher = self._teacher_for_name(teacher_name)
+                use_clean_oracle_for_distill = (
+                    self.clean_rgb_teacher is not None
+                    and teacher_name == "rgb"
+                    and plan.appearance_domain == "saga"
+                    and plan.teacher_alpha == 1.0
+                )
+                if use_clean_oracle_for_distill:
+                    self.clean_rgb_teacher.eval()
+                    teacher = self.clean_rgb_teacher
+                else:
+                    teacher = self._teacher_for_name(teacher_name)
                 teacher_output = fcos_models.forward_teacher(
                     teacher,
                     data["teacher_images"],
@@ -187,13 +205,19 @@ class CurriculumDomainAdaptationTrainer:
                 )
 
             # The reference is pure RGB from the same source geometry. When RGB
-            # teacher already forwarded pure RGB (e.g. Stage 2 intermediate), reuse
-            # it; otherwise run one frozen reference pass and share it between
-            # privileged RGB KD and cross-domain feature consistency.
+            # teacher (or frozen clean RGB oracle) already forwarded pure RGB
+            # (e.g. Stage 2 intermediate), reuse it; otherwise run one frozen
+            # reference pass and share it between privileged RGB KD and
+            # cross-domain feature consistency.
             if use_feature_consistency or use_privileged_kd:
                 if rgb_reference_output is None:
+                    if self.clean_rgb_teacher is not None:
+                        self.clean_rgb_teacher.eval()
+                        rgb_ref_teacher = self.clean_rgb_teacher
+                    else:
+                        rgb_ref_teacher = self._teacher_for_name("rgb")
                     rgb_reference_output = fcos_models.forward_teacher(
-                        self._teacher_for_name("rgb"),
+                        rgb_ref_teacher,
                         data["rgb_reference_images"],
                         sample_ids=sample_ids,
                         resize_short_edge=resize_short_edge,
@@ -219,6 +243,7 @@ class CurriculumDomainAdaptationTrainer:
                         canonical_scale=self.config.loss.color_consistency_canonical_scale,
                         grid_size=self.config.loss.color_consistency_grid_size,
                         metric=self.config.loss.color_consistency_metric,
+                        projector=self.fc_projector,
                     )
             rgb_reference_output = None
 
@@ -261,9 +286,10 @@ class CurriculumDomainAdaptationTrainer:
         # effective batch after all micro-batch gradients are accumulated.
         if valid_micro_batches > 0 and not has_nonfinite:
             if self.config.grad_clip > 0:
-                torch.nn.utils.clip_grad_norm_(
-                    self.student.parameters(), self.config.grad_clip
-                )
+                clip_params = list(self.student.parameters())
+                if self.fc_projector is not None:
+                    clip_params.extend(self.fc_projector.parameters())
+                torch.nn.utils.clip_grad_norm_(clip_params, self.config.grad_clip)
             self.optimizer.step()
             if self.lr_scheduler is not None:
                 self.lr_scheduler.step()

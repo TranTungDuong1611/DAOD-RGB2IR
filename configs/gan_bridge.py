@@ -58,6 +58,8 @@ class BridgeScheduleConfig:
 @dataclass
 class GANBridgeConfig:
     checkpoint: Optional[str] = None
+    pretrained_rgb_teacher: Optional[str] = None
+    pretrained_rgb_teacher_key: str = "rgb_teacher"
     source_sup_weight: float = 1.0
     saga_student_alphas: Tuple[float, ...] = (1.0, 0.0, 0.0, 0.0, 0.0)
     saga_teacher_alphas: Tuple[float, ...] = (1.0, 1.0, 0.0, 0.0, 0.0)
@@ -67,6 +69,13 @@ class GANBridgeConfig:
     ir_gan_privileged_rgb_weights: Tuple[float, ...] = (0.0, 0.4, 0.3, 0.2, 0.1)
 
     def __post_init__(self):
+        if self.pretrained_rgb_teacher is not None and (
+            not isinstance(self.pretrained_rgb_teacher, str)
+            or not self.pretrained_rgb_teacher.strip()
+        ):
+            raise ValueError("pretrained_rgb_teacher must be None or a non-empty checkpoint path")
+        if self.pretrained_rgb_teacher_key not in {"rgb_teacher", "student"}:
+            raise ValueError("pretrained_rgb_teacher_key must be 'rgb_teacher' or 'student'")
         if (not isinstance(self.source_sup_weight, Real)
                 or not math.isfinite(self.source_sup_weight) or self.source_sup_weight <= 0):
             raise ValueError("bridge source_sup_weight must be finite and positive")

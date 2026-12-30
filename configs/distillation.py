@@ -43,10 +43,12 @@ class DistillConfig:
         phase3=(0.040, 0.25), phase4=(0.060, 0.20)
     ))
 
-    # IR Teacher: Noisier, requires stricter filtering in early phases
+    # IR Teacher: Noisier, requires stricter filtering in early phases.
+    # D1: keep Stage 5 (phase4) locked to phase3 (0.015, 0.35) to prevent
+    # background false-positive confirmation bias on empty road textures.
     ir_teacher: TeacherSchedule = field(default_factory=lambda: TeacherSchedule(
         phase1=(0.002, 0.60), phase2=(0.005, 0.50),
-        phase3=(0.015, 0.35), phase4=(0.030, 0.25)
+        phase3=(0.015, 0.35), phase4=(0.015, 0.35)
     ))
 
     # Harmony Measure (HM) parameters: (prob^alpha) * (iou^beta)

@@ -559,7 +559,7 @@ class BridgeTrainingTests(unittest.TestCase):
 
                 # Student forwards exactly once; both teachers distill with IR-domain thresholds.
                 self.assertEqual(spy_raw.call_count, 1)
-                expected_ir_thresh = (0.015, 0.35) if stage_idx < 4 else (0.030, 0.25)
+                expected_ir_thresh = (0.015, 0.35)
                 self.assertEqual(recorded_settings, [expected_ir_thresh, expected_ir_thresh])
                 self.assertEqual(logs["domain"], "ir_real")
                 self.assertEqual(logs["teacher_names"], "ir,rgb")
@@ -640,11 +640,11 @@ class BridgeTrainingTests(unittest.TestCase):
         cases = (
             ("saga", 2, 0.4, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
             ("saga", 3, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("saga", 4, 0.2, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+            ("saga", 4, 0.2, 1.0, 1.0, (0.015, 0.35), (0.060, 0.20)),
             ("ir_gan", 1, 0.4, 1.0, 0.7, (0.005, 0.50), (0.020, 0.35)),
             ("ir_gan", 2, 0.3, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
             ("ir_gan", 3, 0.2, 0.5, 1.0, (0.015, 0.35), (0.040, 0.25)),
-            ("ir_gan", 4, 0.1, 1.0, 1.0, (0.030, 0.25), (0.060, 0.20)),
+            ("ir_gan", 4, 0.1, 1.0, 1.0, (0.015, 0.35), (0.060, 0.20)),
         )
         for domain, stage_idx, expected_priv_w, sup_w, distill_w, ir_thresh, rgb_thresh in cases:
             with self.subTest(domain=domain, stage=stage_idx + 1, priv_w=expected_priv_w):

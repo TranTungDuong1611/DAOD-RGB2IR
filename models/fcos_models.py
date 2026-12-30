@@ -1,7 +1,9 @@
 """Build FCOS models and manage their teacher forward and EMA operations."""
 
 import copy
-from typing import Callable, Optional, Tuple
+from dataclasses import replace
+from pathlib import Path
+from typing import Callable, Optional, Sequence, Tuple
 
 import torch
 from torch import nn
@@ -214,10 +216,103 @@ def ema_update(
                 t_b.data.copy_(s_b.data)
 
 
+class FeatureConsistencyProjector(nn.Module):
+    """Per-level 1x1 Conv projector for student ROI features (identity-init, training-only)."""
+
+    def __init__(self, levels: Sequence[str], channels: int = 256) -> None:
+        super().__init__()
+        if not levels:
+            raise ValueError("levels must be non-empty")
+        if isinstance(channels, bool) or not isinstance(channels, int) or channels <= 0:
+            raise ValueError("channels must be a positive integer")
+        self.levels = tuple(levels)
+        self.channels = int(channels)
+        projections = {}
+        for level in self.levels:
+            conv = nn.Conv2d(self.channels, self.channels, kernel_size=1, bias=False)
+            nn.init.dirac_(conv.weight)
+            projections[level] = conv
+        self.projections = nn.ModuleDict(projections)
+
+    def forward(self, level: str, features: torch.Tensor) -> torch.Tensor:
+        if level not in self.projections:
+            raise KeyError(
+                f"FeatureConsistencyProjector has no projection for level '{level}'"
+            )
+        return self.projections[level](features)
+
+
+def build_fc_projector(
+    levels: Sequence[str], *, channels: int = 256
+) -> FeatureConsistencyProjector:
+    """Build an identity-initialized per-level 1x1 Conv projector for feature consistency."""
+    return FeatureConsistencyProjector(levels=levels, channels=channels)
+
+
+def load_frozen_rgb_teacher(
+    checkpoint_path: str,
+    config: TrainingConfig,
+    device,
+    *,
+    model_key: str = "rgb_teacher",
+    detector_builder: Optional[Callable[..., nn.Module]] = None,
+) -> DetectorWrapper:
+    """Load a pretrained RGB teacher checkpoint strictly and freeze it permanently."""
+    path = Path(checkpoint_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Pretrained RGB teacher checkpoint not found: {path}")
+    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    if not isinstance(checkpoint, dict) or checkpoint.get(model_key) is None:
+        raise ValueError(
+            f"Checkpoint {path!r} does not contain non-empty '{model_key}' weights"
+        )
+    saved_model = (checkpoint.get("metadata") or {}).get("model")
+    if isinstance(saved_model, dict):
+        if (
+            saved_model.get("num_classes") is not None
+            and int(saved_model["num_classes"]) != config.model.num_classes
+        ):
+            raise ValueError(
+                f"Pretrained RGB teacher num_classes={saved_model['num_classes']} "
+                f"does not match training num_classes={config.model.num_classes}"
+            )
+        if (
+            saved_model.get("class_names") is not None
+            and tuple(saved_model["class_names"]) != tuple(config.model.class_names)
+        ):
+            raise ValueError(
+                f"Pretrained RGB teacher class_names={saved_model['class_names']} "
+                f"does not match training class_names={config.model.class_names}"
+            )
+        saved_init = saved_model.get("classification_init_mode")
+        if (
+            saved_init is not None
+            and str(saved_init) != config.model.classification_init_mode.value
+        ):
+            raise ValueError(
+                f"Pretrained RGB teacher classification_init_mode={saved_init!r} "
+                f"does not match training mode {config.model.classification_init_mode.value!r}"
+            )
+
+    teacher_config = replace(
+        config,
+        model=replace(config.model, weights=None, pretrained_backbone=False),
+    )
+    teacher = build_fcos_model(teacher_config, detector_builder=detector_builder)
+    teacher.load_state_dict(checkpoint[model_key], strict=True)
+    teacher.to(device).eval()
+    for parameter in teacher.parameters():
+        parameter.requires_grad = False
+    return teacher
+
+
 __all__ = [
     "ClassificationInitMode",
+    "FeatureConsistencyProjector",
+    "build_fc_projector",
     "build_fcos_model",
     "build_fcos_trio",
+    "load_frozen_rgb_teacher",
     "initialize_teachers",
     "get_teacher",
     "forward_teacher",

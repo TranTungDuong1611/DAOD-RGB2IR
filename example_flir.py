@@ -21,6 +21,7 @@ from config import (
     Phase,
     PseudoLabelEvalConfig,
     RandomMonoCLAHEBezierConfig,
+    TeacherSchedule,
     TrainLoaderConfig,
     TrainingConfig,
 )
@@ -56,6 +57,7 @@ def build_training_config(args) -> TrainingConfig:
         phase4_rgb_sampling_ratio=args.phase4_rgb_ratio,
     )
 
+    default_ir_schedule = DistillConfig().ir_teacher
     return TrainingConfig(
         # Preserve baseline detector construction, transform, and inference settings.
         model=FCOSModelConfig(
@@ -77,6 +79,12 @@ def build_training_config(args) -> TrainingConfig:
         ),
         # Teacher-specific KD selection schedules and shared distillation settings.
         distill=DistillConfig(
+            ir_teacher=TeacherSchedule(
+                phase1=default_ir_schedule.phase1,
+                phase2=default_ir_schedule.phase2,
+                phase3=default_ir_schedule.phase3,
+                phase4=(args.ir_phase4_top_ratio, args.ir_phase4_min_hm),
+            ),
             hm_alpha=args.hm_alpha,
             hm_beta=args.hm_beta,
             un_regular_alpha=args.un_regular_alpha,
@@ -89,7 +97,10 @@ def build_training_config(args) -> TrainingConfig:
             phase_fractions=tuple(args.bridge_phase_fractions),
         ),
         gan_bridge=GANBridgeConfig(
-            checkpoint=args.gan_weights, source_sup_weight=args.bridge_source_sup_weight,
+            checkpoint=args.gan_weights,
+            pretrained_rgb_teacher=args.pretrained_rgb_teacher,
+            pretrained_rgb_teacher_key=args.pretrained_rgb_teacher_key,
+            source_sup_weight=args.bridge_source_sup_weight,
             saga_student_alphas=tuple(args.bridge_saga_student_alphas),
             saga_teacher_alphas=tuple(args.bridge_saga_teacher_alphas),
             saga_teachers=tuple(args.bridge_saga_teachers),
@@ -117,6 +128,7 @@ def build_training_config(args) -> TrainingConfig:
             color_consistency_canonical_scale=args.color_consistency_canonical_scale,
             color_consistency_grid_size=args.color_consistency_grid_size,
             color_consistency_metric=args.color_consistency_metric,
+            color_consistency_use_projector=args.color_consistency_use_projector,
         ),
         randommono_clahe_bezier=RandomMonoCLAHEBezierConfig(
             clahe_clip_limit=args.clahe_clip_limit,
@@ -181,7 +193,8 @@ def main(args) -> None:
     device = torch.device(config.device)
     logger.info(
         "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d "
-        "batch=%dx%d lr=%g backbone_lr_mult=%g trainable_layers=%d strong_aug=%s(erasing=%s,stage1_only=%s)",
+        "batch=%dx%d lr=%g min_lr_ratio=%g backbone_lr_mult=%g trainable_layers=%d "
+        "strong_aug=%s(erasing=%s,stage1_only=%s) ir_p4=%s fc=(inter=%g,gan=%g,proj=%s) clean_rgb_teacher=%s",
         config.workflow,
         config.teacher_mode,
         config.model.classification_init_mode.value,
@@ -191,11 +204,17 @@ def main(args) -> None:
         config.loader.train.batch_size,
         config.grad_accum_steps,
         config.optimizer.base_lr,
+        config.optimizer.min_lr_ratio,
         config.optimizer.backbone_lr_mult,
         config.model.trainable_backbone_layers,
         config.aug.strong_aug,
         config.aug.strong_aug_erasing,
         config.aug.strong_aug_stage1_only,
+        config.distill.ir_teacher.phase4,
+        config.loss.color_consistency_weight,
+        config.loss.gan_feature_consistency_weight,
+        config.loss.color_consistency_use_projector,
+        config.gan_bridge.pretrained_rgb_teacher or "none",
     )
     logger.info(
         "Intermediate domain: %s (%s)",
@@ -387,6 +406,17 @@ def parse_args(argv=None):
         help="Group existing curriculum routes in short cycles or spread them per iteration",
     )
     parser.add_argument("--gan-weights", default=defaults.gan_bridge.checkpoint, help="Pretrained RGB(3)->IR(1) CycleGAN G_A checkpoint")
+    parser.add_argument(
+        "--pretrained-rgb-teacher",
+        default=defaults.gan_bridge.pretrained_rgb_teacher,
+        help="Optional frozen pretrained RGB teacher checkpoint used for privileged RGB KD and feature consistency on saga/ir_gan",
+    )
+    parser.add_argument(
+        "--pretrained-rgb-teacher-key",
+        choices=("rgb_teacher", "student"),
+        default=defaults.gan_bridge.pretrained_rgb_teacher_key,
+        help="Checkpoint state_dict key to load for --pretrained-rgb-teacher ('rgb_teacher' or 'student')",
+    )
     parser.add_argument("--bridge-ratios", type=_bridge_ratios, default=defaults.bridge_schedule.phase_ratios)
     parser.add_argument("--bridge-phase-fractions", type=float, nargs=5, default=defaults.bridge_schedule.phase_fractions)
     parser.add_argument("--bridge-source-sup-weight", type=float, default=defaults.gan_bridge.source_sup_weight)
@@ -412,6 +442,18 @@ def parse_args(argv=None):
     parser.add_argument(
         "--phase4-rgb-ratio", type=float, default=defaults.curriculum.phase4_rgb_sampling_ratio,
         help="Fraction of phase-4 steps using supervised RGB; use 0 for IR-only",
+    )
+    parser.add_argument(
+        "--ir-phase4-top-ratio",
+        type=float,
+        default=defaults.distill.ir_teacher.phase4[0],
+        help="Top-K selection ratio for IR teacher in Stage 5 / Phase 4 (default 0.015 locks Phase 4 to Phase 3)",
+    )
+    parser.add_argument(
+        "--ir-phase4-min-hm",
+        type=float,
+        default=defaults.distill.ir_teacher.phase4[1],
+        help="Minimum Harmony Measure threshold for IR teacher in Stage 5 / Phase 4 (default 0.35 locks Phase 4 to Phase 3)",
     )
     parser.add_argument("--hm-alpha", type=float, default=defaults.distill.hm_alpha)
     parser.add_argument(
@@ -475,6 +517,19 @@ def parse_args(argv=None):
         default=defaults.loss.color_consistency_metric,
         help="Distance metric on L2-normalized ROI features ('cosine' or 'l1')",
     )
+    parser.add_argument(
+        "--fc-use-projector",
+        dest="color_consistency_use_projector",
+        action="store_true",
+        help="Enable identity-initialized per-level 1x1 Conv projector on student ROIs for feature consistency (discarded at inference)",
+    )
+    parser.add_argument(
+        "--no-fc-use-projector",
+        dest="color_consistency_use_projector",
+        action="store_false",
+        help="Disable feature consistency 1x1 Conv projector and align student/teacher ROIs directly",
+    )
+    parser.set_defaults(color_consistency_use_projector=defaults.loss.color_consistency_use_projector)
     parser.add_argument("--hm-beta", type=float, default=defaults.distill.hm_beta)
     parser.add_argument("--un-regular-alpha", type=float, default=defaults.distill.un_regular_alpha)
     parser.add_argument("--ema-alpha", type=float, default=defaults.ema.alpha)

@@ -65,6 +65,7 @@ class LossFlow:
         canonical_scale: float | None = None,
         grid_size: int | None = None,
         metric: str | None = None,
+        projector=None,
     ):
         """Accumulate multi-level object feature consistency with one explicit weight."""
         kwargs = {"levels": levels, "level_weights": level_weights}
@@ -76,6 +77,8 @@ class LossFlow:
             kwargs["grid_size"] = grid_size
         if metric is not None:
             kwargs["metric"] = metric
+        if projector is not None:
+            kwargs["projector"] = projector
         result = student.color_consistency_from_outputs(
             student_output, teacher_output, **kwargs,
         )

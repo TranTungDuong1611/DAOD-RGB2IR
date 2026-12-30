@@ -26,7 +26,7 @@ def test_aug_config_defaults_and_validation():
     assert defaults.contrast_prob == 0.5
     assert defaults.contrast_mag == 0.2
     assert defaults.strong_aug is True
-    assert defaults.strong_aug_erasing is True
+    assert defaults.strong_aug_erasing is False
     assert defaults.strong_aug_stage1_only is True
     assert defaults.mic_prob == 0.8
     assert defaults.mic_patch_size == 32
@@ -279,8 +279,13 @@ def test_strong_aug_bounds_grayscale_clone_safety_and_erasing_controls():
     # CLI flags toggle strong_aug, strong_aug_erasing, and strong_aug_stage1_only cleanly.
     default_cli = build_training_config(parse_args(["--data_root", "synthetic"]))
     assert default_cli.aug.strong_aug is True
-    assert default_cli.aug.strong_aug_erasing is True
+    assert default_cli.aug.strong_aug_erasing is False
     assert default_cli.aug.strong_aug_stage1_only is True
+
+    enabled_erasing_cli = build_training_config(parse_args([
+        "--data_root", "synthetic", "--strong-aug-erasing",
+    ]))
+    assert enabled_erasing_cli.aug.strong_aug_erasing is True
 
     disabled_cli = build_training_config(parse_args([
         "--data_root", "synthetic", "--no-strong-aug", "--no-strong-aug-erasing",

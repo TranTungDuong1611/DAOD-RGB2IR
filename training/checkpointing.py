@@ -23,6 +23,12 @@ def save_checkpoint(trainer, filename: str) -> None:
         "student": trainer.student.state_dict(),
         "rgb_teacher": None if trainer.rgb_teacher is None else trainer.rgb_teacher.state_dict(),
         "ir_teacher": None if trainer.ir_teacher is None else trainer.ir_teacher.state_dict(),
+        "fc_projector": (
+            None
+            if getattr(trainer, "fc_projector", None) is None
+            else trainer.fc_projector.state_dict()
+        ),
+        "clean_rgb_teacher_source": trainer.config.gan_bridge.pretrained_rgb_teacher,
         "optimizer": trainer.optimizer.state_dict(),
         "scheduler": trainer.scheduler.state_dict(),
         "lr_scheduler": None if trainer.lr_scheduler is None else trainer.lr_scheduler.state_dict(),
@@ -47,6 +53,14 @@ def load_checkpoint(trainer, path: str) -> None:
         teacher = getattr(trainer, name)
         if teacher is not None:
             teacher.load_state_dict(checkpoint[name])
+    fc_projector = getattr(trainer, "fc_projector", None)
+    if fc_projector is not None:
+        projector_state = checkpoint.get("fc_projector")
+        if projector_state is None:
+            raise ValueError(
+                "checkpoint does not contain 'fc_projector' state required by --fc-use-projector"
+            )
+        fc_projector.load_state_dict(projector_state)
     trainer.optimizer.load_state_dict(checkpoint["optimizer"])
     trainer.scheduler.load_state_dict(checkpoint["scheduler"])
     if trainer.lr_scheduler is not None:

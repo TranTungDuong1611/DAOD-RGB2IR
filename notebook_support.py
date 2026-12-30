@@ -54,6 +54,10 @@ def make_training_args(settings):
         "mic_patch_size": "--mic-patch-size",
         "mic_mask_ratio": "--mic-mask-ratio",
         "gan_weights": "--gan-weights",
+        "pretrained_rgb_teacher": "--pretrained-rgb-teacher",
+        "pretrained_rgb_teacher_key": "--pretrained-rgb-teacher-key",
+        "ir_phase4_top_ratio": "--ir-phase4-top-ratio",
+        "ir_phase4_min_hm": "--ir-phase4-min-hm",
         "bridge_ratios": "--bridge-ratios",
         "bridge_phase_fractions": "--bridge-phase-fractions",
         "bridge_source_sup_weight": "--bridge-source-sup-weight",
@@ -92,6 +96,12 @@ def make_training_args(settings):
                 argv.extend(str(item) for item in value)
             else:
                 argv.append(str(value))
+    if settings.get("color_consistency_use_projector") is not None:
+        argv.append(
+            "--fc-use-projector"
+            if settings["color_consistency_use_projector"]
+            else "--no-fc-use-projector"
+        )
     if settings.get("strong_aug") is not None:
         argv.append("--strong-aug" if settings["strong_aug"] else "--no-strong-aug")
     if settings.get("strong_aug_erasing") is not None:
@@ -229,6 +239,13 @@ def preflight(args, manifest=None):
         # Verify architecture compatibility before downloading weights or training.
         translator = load_gan_translator(config.gan_bridge.checkpoint, "cpu")
         del translator
+        if config.gan_bridge.pretrained_rgb_teacher:
+            rgb_ckpt = Path(config.gan_bridge.pretrained_rgb_teacher)
+            if not rgb_ckpt.is_file():
+                raise FileNotFoundError(
+                    f"Missing pretrained RGB teacher checkpoint: {rgb_ckpt}"
+                    + _kaggle_input_hints()
+                )
 
     if (
         config.workflow in {"curriculum", "gan_bridge"}
@@ -300,7 +317,9 @@ def preflight(args, manifest=None):
         f"assign={config.loss.color_consistency_assignment}, "
         f"s0={config.loss.color_consistency_canonical_scale:g}, "
         f"grid={config.loss.color_consistency_grid_size}, "
-        f"metric={config.loss.color_consistency_metric}) "
+        f"metric={config.loss.color_consistency_metric}, "
+        f"proj={config.loss.color_consistency_use_projector}) "
+        f"clean_rgb_teacher={config.gan_bridge.pretrained_rgb_teacher or 'none'} "
         f"ir_real_rgb_weights={config.gan_bridge.ir_real_rgb_teacher_weights} "
         f"inter_priv_rgb={config.gan_bridge.inter_privileged_rgb_weights} "
         f"ir_gan_priv_rgb={config.gan_bridge.ir_gan_privileged_rgb_weights} "

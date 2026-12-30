@@ -124,6 +124,18 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["color_consistency_grid_size"], defaults.loss.color_consistency_grid_size)
         self.assertEqual(SETTINGS["color_consistency_metric"], defaults.loss.color_consistency_metric)
         self.assertEqual(
+            SETTINGS["color_consistency_use_projector"],
+            defaults.loss.color_consistency_use_projector,
+        )
+        self.assertEqual(
+            SETTINGS["pretrained_rgb_teacher"],
+            defaults.gan_bridge.pretrained_rgb_teacher,
+        )
+        self.assertEqual(
+            SETTINGS["pretrained_rgb_teacher_key"],
+            defaults.gan_bridge.pretrained_rgb_teacher_key,
+        )
+        self.assertEqual(
             SETTINGS["bridge_ir_real_rgb_weights"],
             defaults.gan_bridge.ir_real_rgb_teacher_weights,
         )
@@ -169,7 +181,7 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(defaults.distill.rgb_teacher.phase4, (0.060, 0.20))
         self.assertEqual(defaults.distill.ir_teacher.phase2, (0.005, 0.50))
         self.assertEqual(defaults.distill.ir_teacher.phase3, (0.015, 0.35))
-        self.assertEqual(defaults.distill.ir_teacher.phase4, (0.030, 0.25))
+        self.assertEqual(defaults.distill.ir_teacher.phase4, (0.015, 0.35))
         # Notebook teacher thresholds match canonical codebase defaults.
         self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase2"], defaults.distill.rgb_teacher.phase2)
         self.assertEqual(SETTINGS["rgb_teacher_thresholds"]["phase3"], defaults.distill.rgb_teacher.phase3)
@@ -241,14 +253,14 @@ assert cfg.aug.blur_prob == 0.25
 assert cfg.aug.brightness_prob == 0.5
 assert cfg.aug.contrast_prob == 0.5
 assert cfg.aug.strong_aug is True
-assert cfg.aug.strong_aug_erasing is True
+assert cfg.aug.strong_aug_erasing is False
 assert cfg.aug.strong_aug_stage1_only is True
 assert cfg.aug.mic_prob == 0.8
 assert cfg.aug.mic_patch_size == 32
 assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
-assert cfg.optimizer.min_lr_ratio == 0.1
+assert cfg.optimizer.min_lr_ratio == 0.25
 assert cfg.optimizer.backbone_lr_mult == 1.0
 assert cfg.model.trainable_backbone_layers == 3
 assert cfg.grad_accum_steps == 1
@@ -259,7 +271,7 @@ assert cfg.distill.rgb_teacher.phase3 == (0.040, 0.25)
 assert cfg.distill.rgb_teacher.phase4 == (0.060, 0.20)
 assert cfg.distill.ir_teacher.phase2 == (0.005, 0.50)
 assert cfg.distill.ir_teacher.phase3 == (0.015, 0.35)
-assert cfg.distill.ir_teacher.phase4 == (0.030, 0.25)
+assert cfg.distill.ir_teacher.phase4 == (0.015, 0.35)
 
 custom_override = {{
     "rgb_teacher_thresholds": {{"phase2": (0.015, 0.40)}},
@@ -269,7 +281,7 @@ with notebook_support.teacher_threshold_overrides(custom_override):
     overridden_cfg = example_flir.build_training_config(train_args)
 assert overridden_cfg.distill.rgb_teacher.phase2 == (0.015, 0.40)
 assert overridden_cfg.distill.ir_teacher.phase4 == (0.020, 0.30)
-assert example_flir.build_training_config(train_args).distill.ir_teacher.phase4 == (0.030, 0.25)
+assert example_flir.build_training_config(train_args).distill.ir_teacher.phase4 == (0.015, 0.35)
 
 eval_args = evaluate_coco.parse_args([
     "--checkpoint", "/tmp/best_model.pth",

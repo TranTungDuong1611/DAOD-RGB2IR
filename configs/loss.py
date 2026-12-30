@@ -32,6 +32,7 @@ class LossConfig:
     color_consistency_canonical_scale: float = 112.0
     color_consistency_grid_size: int = 3
     color_consistency_metric: str = "cosine"
+    color_consistency_use_projector: bool = False
 
     # Phase 1: Pure Supervised Warmup (RGB + GT)
     p1_sup_weight: float = 1.0
@@ -93,6 +94,8 @@ class LossConfig:
             raise ValueError("color_consistency_grid_size must be a positive integer")
         if self.color_consistency_metric not in {"cosine", "l1"}:
             raise ValueError("color_consistency_metric must be 'cosine' or 'l1'")
+        if not isinstance(self.color_consistency_use_projector, bool):
+            raise ValueError("color_consistency_use_projector must be a boolean")
 
     def get_phase_weights(self, phase: Phase) -> Tuple[float, float]:
         """Helper to retrieve (supervised_weight, distillation_weight) for a given phase."""

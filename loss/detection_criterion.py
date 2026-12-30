@@ -272,6 +272,7 @@ class DetectionLossCriterion(DetectorCriterion):
         canonical_scale: float = LossConfig.color_consistency_canonical_scale,
         grid_size: int = LossConfig.color_consistency_grid_size,
         metric: str = LossConfig.color_consistency_metric,
+        projector=None,
     ) -> CriterionResult:
         """Object-level feature consistency across configured FPN levels.
 
@@ -352,6 +353,8 @@ class DetectionLossCriterion(DetectorCriterion):
                     student, level_boxes, output_size=grid_size, spatial_scale=scale,
                     sampling_ratio=-1, aligned=True,
                 )
+                if projector is not None:
+                    student_rois = projector(level, student_rois)
                 with torch.no_grad():
                     teacher_rois = roi_align(
                         teacher.detach(), level_boxes, output_size=grid_size, spatial_scale=scale,

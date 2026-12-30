@@ -12,7 +12,11 @@ from data.datasets import FLIRIRDataset
 from data.dataloaders import build_loader, ir_collate
 from data.ir_annotations import IRAnnotationReader
 from evaluator import DetectionEvaluator, TrainingEvaluator, PseudoLabelEvaluator, select_fixed_ir_subset
-from models.fcos_models import build_fcos_trio
+from models.fcos_models import (
+    build_fc_projector,
+    build_fcos_trio,
+    load_frozen_rgb_teacher,
+)
 from optimization import build_lr_scheduler, build_optimizer
 from scheduler import BridgeDomainScheduler, CurriculumScheduler
 from training.data_flow import RouteDataFlow
@@ -92,7 +96,41 @@ def build_training(
         *build_fcos_trio(config),
         device,
     )
-    optimizer = build_optimizer(student, config)
+    clean_rgb_teacher = None
+    if config.gan_bridge.pretrained_rgb_teacher:
+        if config.workflow != "gan_bridge":
+            raise ValueError(
+                "--pretrained-rgb-teacher is only supported for workflow='gan_bridge'"
+            )
+        clean_rgb_teacher = load_frozen_rgb_teacher(
+            config.gan_bridge.pretrained_rgb_teacher,
+            config,
+            device,
+            model_key=config.gan_bridge.pretrained_rgb_teacher_key,
+        )
+        logger.info(
+            "Frozen clean RGB teacher loaded -> %s (key=%s)",
+            config.gan_bridge.pretrained_rgb_teacher,
+            config.gan_bridge.pretrained_rgb_teacher_key,
+        )
+    fc_projector = None
+    if config.loss.color_consistency_use_projector and config.workflow != "rgb_baseline":
+        backbone = getattr(getattr(getattr(student, "adapter", None), "model", None), "backbone", None)
+        out_channels = int(getattr(backbone, "out_channels", 256))
+        fc_projector = build_fc_projector(
+            config.loss.color_consistency_levels,
+            channels=out_channels,
+        ).to(device)
+        logger.info(
+            "Feature consistency 1x1 Conv projector enabled: levels=%s channels=%d init=identity",
+            config.loss.color_consistency_levels,
+            out_channels,
+        )
+    optimizer = build_optimizer(
+        student,
+        config,
+        extra_modules=(fc_projector,) if fc_projector is not None else (),
+    )
     lr_scheduler = build_lr_scheduler(optimizer, config)
 
     # Evaluation assembly: pair the existing AP50 metric implementation with
@@ -129,6 +167,8 @@ def build_training(
         scheduler=scheduler,
         evaluator=training_evaluator,
         lr_scheduler=lr_scheduler,
+        clean_rgb_teacher=clean_rgb_teacher,
+        fc_projector=fc_projector,
     )
 
     # Return a ready-to-run object without starting training during assembly.
