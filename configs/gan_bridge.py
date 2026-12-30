@@ -15,9 +15,9 @@ class BridgeScheduleConfig:
     phase_ratios: Tuple[Tuple[float, float, float, float], ...] = (
         (10, 0, 0, 0),
         (5, 3, 2, 0),
-        (3, 3, 3, 1),
-        (2, 2, 4, 2),
-        (2, 1, 3, 4),
+        (3, 0, 6, 1),
+        (2, 0, 6, 2),
+        (2, 0, 4, 4),
     )
     phase_fractions: Tuple[float, ...] = (0.125, 0.29166, 0.58333, 0.83333, 1.0)
 

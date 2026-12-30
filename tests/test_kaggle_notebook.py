@@ -176,6 +176,7 @@ class KaggleNotebookTests(unittest.TestCase):
         self.assertEqual(SETTINGS["backbone_lr_mult"], defaults.optimizer.backbone_lr_mult)
         self.assertEqual(SETTINGS["trainable_backbone_layers"], defaults.model.trainable_backbone_layers)
         self.assertEqual(SETTINGS["total_iters"], defaults.total_iters)
+        self.assertEqual(SETTINGS["bridge_ratios"], defaults.bridge_schedule.phase_ratios)
         self.assertEqual(SETTINGS["bridge_phase_fractions"], defaults.bridge_schedule.phase_fractions)
         self.assertEqual(SETTINGS["batch_size"], defaults.loader.train.batch_size)
         self.assertEqual(SETTINGS["grad_accum_steps"], defaults.grad_accum_steps)
@@ -262,19 +263,25 @@ assert cfg.loss.sup_box_loss_type == "giou"
 assert cfg.distill.class_balance_min_share == 0.15
 assert cfg.distill.class_min_hm_scales == (0.9, 1.0, 0.75)
 assert cfg.data.rgb_rfs_threshold == 0.25
-assert cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
+assert cfg.bridge_schedule.phase_ratios == (
+    (10, 0, 0, 0),
+    (5, 3, 2, 0),
+    (3, 0, 6, 1),
+    (2, 0, 6, 2),
+    (2, 0, 4, 4),
+)
 assert cfg.aug.blur_prob == 0.25
 assert cfg.aug.brightness_prob == 0.5
 assert cfg.aug.contrast_prob == 0.5
 assert cfg.aug.strong_aug is True
-assert cfg.aug.strong_aug_erasing is True
+assert cfg.aug.strong_aug_erasing is False
 assert cfg.aug.strong_aug_stage1_only is True
 assert cfg.aug.mic_prob == 0.8
 assert cfg.aug.mic_patch_size == 32
 assert cfg.aug.mic_mask_ratio == 0.35
 assert cfg.optimizer.base_lr == 0.004
 assert cfg.optimizer.cosine_decay_start_fraction == 0.6
-assert cfg.optimizer.min_lr_ratio == 0.1
+assert cfg.optimizer.min_lr_ratio == 0.25
 assert cfg.optimizer.backbone_lr_mult == 1.0
 assert cfg.model.trainable_backbone_layers == 3
 assert cfg.grad_accum_steps == 1
@@ -409,7 +416,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
             "brightness_prob": 0.4,
             "contrast_prob": 0.45,
             "strong_aug": False,
-            "strong_aug_erasing": False,
+            "strong_aug_erasing": True,
             "strong_aug_stage1_only": False,
             "mic_prob": 0.65,
             "mic_patch_size": 16,
@@ -455,7 +462,7 @@ assert ns["EMBEDDED_SOURCES"]["config"]["source"] == registered
         self.assertEqual(cfg.aug.brightness_prob, 0.4)
         self.assertEqual(cfg.aug.contrast_prob, 0.45)
         self.assertFalse(cfg.aug.strong_aug)
-        self.assertFalse(cfg.aug.strong_aug_erasing)
+        self.assertTrue(cfg.aug.strong_aug_erasing)
         self.assertFalse(cfg.aug.strong_aug_stage1_only)
         self.assertEqual(cfg.aug.mic_prob, 0.65)
         self.assertEqual(cfg.aug.mic_patch_size, 16)

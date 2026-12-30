@@ -68,14 +68,18 @@ class RandomMonoSRDConfigTests(unittest.TestCase):
         train_cfg = TrainingConfig()
         self.assertEqual(train_cfg.intermediate_domain, "randommono_srd")
         self.assertEqual(train_cfg.randommono_srd, cfg)
-        # Every privileged-rgb-kd training default remains intact.
+        # Verify spectral-intermediate-domain E5_v2 training defaults.
         self.assertEqual(train_cfg.total_iters, 12000)
         self.assertTrue(train_cfg.aug.strong_aug)
-        self.assertTrue(train_cfg.aug.strong_aug_erasing)
+        self.assertFalse(train_cfg.aug.strong_aug_erasing)
         self.assertTrue(train_cfg.aug.strong_aug_stage1_only)
-        self.assertEqual(train_cfg.optimizer.min_lr_ratio, 0.1)
+        self.assertEqual(train_cfg.optimizer.min_lr_ratio, 0.25)
         self.assertEqual(train_cfg.optimizer.backbone_lr_mult, 1.0)
         self.assertEqual(train_cfg.grad_accum_steps, 1)
+        self.assertEqual(
+            train_cfg.bridge_schedule.phase_ratios,
+            ((10, 0, 0, 0), (5, 3, 2, 0), (3, 0, 6, 1), (2, 0, 6, 2), (2, 0, 4, 4)),
+        )
 
     def test_invalid_values_are_rejected(self):
         invalid_cases = (

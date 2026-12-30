@@ -15,19 +15,19 @@ Mọi tham số dưới đây đã được đặt làm **default** trong codeba
 | | Độ dài 5 stage (`S1 / S2 / S3 / S4 / S5`) | **`1.5k / 2.0k / 3.5k / 3.0k / 2.0k`** | Mốc: `1500 / 3500 / 7000 / 10000 / 12000` |
 | | `ema.start_steps` (auto) | `750` (`warmup_end // 2`) | `configs/training.py` |
 | **Augmentation** | `aug.strong_aug` | **`True`** | `configs/data.py` |
-| | `aug.strong_aug_erasing` | **`True`** | `configs/data.py` |
+| | `aug.strong_aug_erasing` | **`False`** *(bỏ RandomErasing trong Stage-1 StrongAug)* | `configs/data.py` |
 | | `aug.strong_aug_stage1_only` | **`True`** *(Stage 2–5 tự về photometric nhẹ)* | `configs/data.py`, `trainer.py`, `training/data_flow.py` |
 | | Small-Patch MIC (`ir_real`) | `prob=0.8, patch=32, ratio=0.35` | `configs/data.py` |
 | **Batch & LR** | `loader.train.batch_size` × `grad_accum_steps` | **`4 × 1`** (eff. batch = `4`) | `configs/data.py`, `configs/training.py` |
 | | `optimizer.base_lr` (auto) | **`0.004`** (`0.016 × 4 / 16`) | `configs/training.py` |
 | | `optimizer.warmup_iters` (auto) | `1000` | `configs/training.py` |
 | | `optimizer.cosine_decay_start_fraction` | `0.6` (`step = 7200`, đầu Stage 4) | `configs/training.py` |
-| | `optimizer.min_lr_ratio` | **`0.1`** (sàn cuối = `0.0004`) | `configs/training.py` |
+| | `optimizer.min_lr_ratio` | **`0.25`** (sàn cuối = `0.001`) | `configs/training.py` |
 | | `optimizer.backbone_lr_mult` | **`1.0`** (full LR cho `layer2–layer4`) | `configs/training.py`, `optimization.py` |
 
 Các thành phần cốt lõi của `feat/privileged-rgb-kd` được giữ nguyên hoàn toàn:
 - **Backbone & Head:** `fcos_resnet50_fpn`, `weights="DEFAULT"` (COCO pretrained), `trainable_backbone_layers=3`, `center_sampling_radius=1.5`, supervised `GIoU` box loss, `rgb_rfs_threshold=0.25`.
-- **Bridge & KD:** F-LSeSim GAN bridge (`10:0:0:0 → 5:3:2:0 → 3:3:3:1 → 2:2:4:2 → 2:1:3:4`), miền trung gian mặc định trên nhánh `feat/spectral-intermediate-domain` là **`RandomMono-SRD`** (`intermediate_domain="randommono_srd"`: `Dirichlet α=1.5 → MAD Haar SWT Denoise → Pre-FFT Gamma-DC + 1D RPSD 48 bin → Noise-Gated DDE 0.55`, chọn lại được bản cũ `randommono_clahe_bezier` hoặc `saga` qua `--intermediate-domain`), P3–P5 Spatial Cosine Object Feature Consistency (`3×3` ROIAlign, `s0=112`), Privileged Cross-Domain RGB KD trên `intermediate` & `ir_gan`, Dual-Teacher KD trên `ir_real`, Class-Balanced KD (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`).
+- **Bridge & KD:** F-LSeSim GAN bridge Stage-2-Only `SRD` (`10:0:0:0 → 5:3:2:0 → 3:0:6:1 → 2:0:6:2 → 2:0:4:4`), miền trung gian mặc định trên nhánh `feat/spectral-intermediate-domain` là **`RandomMono-SRD`** (`intermediate_domain="randommono_srd"`: `Dirichlet α=1.5 → MAD Haar SWT Denoise → Pre-FFT Gamma-DC + 1D RPSD 48 bin → Noise-Gated DDE 0.55`, đã fix viền đen warp `04f759a`, chọn lại được bản cũ `randommono_clahe_bezier` hoặc `saga` qua `--intermediate-domain`), P3–P5 Spatial Cosine Object Feature Consistency (`3×3` ROIAlign, `s0=112`), Privileged Cross-Domain RGB KD trên `intermediate` & `ir_gan`, Dual-Teacher KD trên `ir_real`, Class-Balanced KD (`min_share=0.15`, `min_hm_scales=(0.9, 1.0, 0.75)`).
 
 ---
 
@@ -111,7 +111,7 @@ tail -f "$OUT/nohup.log"
 
 Dòng log khởi tạo chuẩn sẽ in:
 ```text
-total_iters=12000 batch=4x1 lr=0.004 backbone_lr_mult=1 trainable_layers=3 strong_aug=True(erasing=True,stage1_only=True)
+total_iters=12000 batch=4x1 lr=0.004 backbone_lr_mult=1 trainable_layers=3 strong_aug=True(erasing=False,stage1_only=True)
 ```
 
 ### 3.2. Chạy trên Kaggle Notebook
