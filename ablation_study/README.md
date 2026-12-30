@@ -1,6 +1,6 @@
 # FLIR RGB → IR DAOD: Ablation Study, Benchmarks, Settings & Roadmap
 
-> **Single Source of Truth** cho dự án **FLIR Aligned RGB → IR Unsupervised Domain Adaptive Object Detection** (FCOS + ResNet50-FPN COCO pretrained, nhánh nền `feat/privileged-rgb-kd`).
+> **Single Source of Truth** cho dự án **FLIR Aligned RGB → IR Unsupervised Domain Adaptive Object Detection** (FCOS + ResNet50-FPN COCO pretrained; nhánh nền `feat/privileged-rgb-kd` và nhánh tích hợp mới nhất `feat/clean-rgb-oracle-kd`).
 > Tổng hợp trọn vẹn không bỏ sót: **(1) Trạng thái chứng minh & TODO**, **(2) Các mốc kỷ lục tốt nhất & full settings**, **(3) Bảng Ablation 5 run có kiểm soát & bằng chứng định lượng**, **(4) Toàn bộ lịch sử các phiên bản thử nghiệm khác (Base cũ, StrongAug/LR, Dynamic KD, Decoupled & GT-Anchored Teacher)**, **(5) 6 Quyết định Thiết kế (`D1–D6`)**, và **(6) Cấu hình mặc định & lệnh chạy chuẩn**.
 
 Quy ước đặt tên xuyên suốt:
@@ -29,14 +29,16 @@ Quy ước đặt tên xuyên suốt:
 - [x] **TODO 1 — Pretrain `teacher_rgb_clean` sạch (`HOÀN TẤT` — 2026-12-28):**
   - Đã tạo notebook độc lập [notebooks/pretrain_clean_rgb_teacher_flir.ipynb](../notebooks/pretrain_clean_rgb_teacher_flir.ipynb) (không sửa `.py` nền), chạy 6k iters trên đúng `2,064` ảnh RGB disjoint (`ColorJitter + RandomGrayscale + Blur`, tắt `RandomErasing`, `Self-EMA α=0.998`, cosine decay về `0.0002`).
   - Chọn được weight chiến thắng: **`best_rgb_teacher.pth` (`step = 3,500`, key `"rgb_teacher"`)** — xem chi tiết đầy đủ ở **Mục 3.2**.
-- [ ] **TODO 2 — Cài đặt Workflow mới (`D1` + Frozen `teacher_rgb_clean` + Projector FC):**
-  - Áp dụng **D1**: khóa ngưỡng Stage 5 `ir_teacher.phase4 = (top_ratio=0.015, min_hm=0.35)` (có cờ CLI để giữ khả năng ablation).
-  - Thêm `--pretrained-rgb-teacher <ckpt>`: nạp `teacher_rgb_clean` đóng băng hoàn toàn (`eval + no_grad`), chỉ dùng cho `Privileged RGB KD` (và tùy chọn `FC`) trên `saga` & `ir_gan` (**0 thêm lượt forward teacher/iter**); `teacher_slow` + `teacher_ir` vẫn giữ nguyên vai trò trên `ir_real`.
-  - Thêm `--fc-use-projector` (`1×1 Conv` riêng cho từng tầng `P3–P5` phía `student`, bỏ khi inference) để `student` không bị khóa cứng hệ trục kênh backbone IR.
-- [ ] **TODO 3 — Chạy cặp đối chứng chứng minh Consistency Loss & chốt workflow tốt nhất:**
-  - **`E3a` (Clean Privileged KD, `FC = 0`):** Nền khóa Stage 5 (`D1`) + `teacher_slow` trên `ir_real` + Frozen `teacher_rgb_clean` dạy **`Privileged RGB KD`**, tắt `FC` (`0/0`).
-  - **`E3b / E4` (Clean Privileged KD + Projected Clean FC):** Giống hệt `E3a` nhưng bật **`Feature Consistency` từ chính Frozen `teacher_rgb_clean` + `1×1 Conv Projector`** → so 1-1 với `E3a` để **chứng minh dứt điểm Consistency Loss có cải thiện `AP / AP50 / AP75 / student` khi có teacher RGB sạch hay không**.
-  - **`E5` (Tối ưu đỉnh cuối theo `D5`):** Kiểm chứng thêm `min_lr_ratio = 0.25` và lịch `S1=2.0k / S4=2.5k` trên cùng nền đã khóa Stage 5 + `teacher_rgb_clean` để đẩy vượt kỷ lục `39.17 AP / 73.96 AP50`.
+- [x] **TODO 2 — Cài đặt Workflow mới (`D1` + `min_lr_ratio=0.25` + `erasing=False` + Frozen `teacher_rgb_clean` + Projector FC) (`HOÀN TẤT` — nhánh `feat/clean-rgb-oracle-kd`, commit `626d532`):**
+  - **3 nâng cấp mặc định trên nhánh:** khóa ngưỡng Stage 5 `ir_teacher.phase4 = (0.015, 0.35)` (D1, có cờ `--ir-phase4-top-ratio` / `--ir-phase4-min-hm`), `min_lr_ratio = 0.25` (sàn `0.001`), và `strong_aug = True, strong_aug_erasing = False, strong_aug_stage1_only = True`.
+  - **Frozen `teacher_rgb_clean` (`--pretrained-rgb-teacher <ckpt>`, `--pretrained-rgb-teacher-key rgb_teacher`):** nạp strict & kiểm tra metadata kiến trúc, khóa cứng `eval() + requires_grad=False`, **chỉ** thay `teacher_slow` trên `saga` (S2–S5) & `ir_gan` (S2–S5) cho cả **Privileged RGB KD** và **Feature Consistency** (**0 thêm lượt forward teacher/step**, tối đa 2 KD loss/step); `teacher_slow` giữ nguyên trên `ir_real` & `rgb` và không bao giờ chạy `teacher_rgb_clean` trên `ir_real` hay EMA nó.
+  - **`1×1 Conv Projector` (`--fc-use-projector` / `--no-fc-use-projector`):** khởi tạo đơn vị `nn.init.dirac_` cho từng tầng `P3–P5` (`bias=False`) áp trên `student_rois` trong `color_consistency`, học cùng `base_lr`, lưu/khôi phục strict trong checkpoint khi resume và tự bỏ khi inference (`student.state_dict()` sạch 100%).
+  - Đã đồng bộ hoàn toàn sang [notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb](../notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb) và xác minh bằng **`391 passed, 0 failed`** (`tests/test_clean_rgb_oracle_kd.py` + full test suite).
+- [ ] **TODO 3 — Chạy 3 bản đối chứng trên GPU server (cùng nhánh `feat/clean-rgb-oracle-kd`) để chứng minh Consistency Loss & chốt workflow tốt nhất:**
+  - Cả 3 bản dùng chung: **3 nâng cấp mặc định** (`D1 phase4=(0.015,0.35)`, `min_lr_ratio=0.25`, `StrongAug S1 erasing=False`) + **Frozen `teacher_rgb_clean`** (`best_rgb_teacher.pth`, `key="rgb_teacher"`).
+  - **`R1` (`Clean-Priv + FC=0`):** Tắt Feature Consistency (`--color-consistency-weight 0 --gan-feature-consistency-weight 0`) → đo phần tăng thuần từ D1 + LR floor + `erasing=False` + Clean Privileged RGB KD.
+  - **`R2` (`Clean-Priv + Clean-FC`, không Projector):** Bật Feature Consistency (`0.5 / 0.25`, `--no-fc-use-projector`) lấy feature từ chính Frozen `teacher_rgb_clean` → so trực tiếp 1-1 với `R1` để chứng minh tác dụng FC khi teacher RGB đã sạch.
+  - **`R3` (`Clean-Priv + Clean-FC + 1×1 Conv Projector`):** Giống hệt `R2` nhưng bật `--fc-use-projector` → chứng minh có cần `1×1 Conv Projector` để nắn hệ trục kênh backbone IR hay không, đồng thời chốt cấu hình vượt kỷ lục `39.17 AP / 73.96 AP50`.
 
 ---
 
@@ -161,28 +163,47 @@ Bảng tổng hợp toàn bộ các phiên bản đã chạy trước và song s
 
 ---
 
-## 6. Cấu Hình Mặc Định Hiện Tại Trên Codebase (`feat/privileged-rgb-kd`) & Cách Chạy
+## 6. Cấu Hình Mặc Định Hiện Tại Trên Codebase (`feat/clean-rgb-oracle-kd`) & Cách Chạy
 
 ### 6.1. Bảng tham số default cố định trong code
 
-Mọi tham số dưới đây đang là default trong [configs/training.py](../configs/training.py), [configs/gan_bridge.py](../configs/gan_bridge.py), [configs/data.py](../configs/data.py), đồng bộ sang [example_flir.py](../example_flir.py) và [flir_flsesim_bridge_feature_consistency_10k.ipynb](../notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb):
+Mọi tham số dưới đây đang là default trên nhánh `feat/clean-rgb-oracle-kd` trong [configs/training.py](../configs/training.py), [configs/distillation.py](../configs/distillation.py), [configs/gan_bridge.py](../configs/gan_bridge.py), [configs/loss.py](../configs/loss.py), [configs/data.py](../configs/data.py), đồng bộ sang [example_flir.py](../example_flir.py) và [flir_flsesim_bridge_feature_consistency_10k.ipynb](../notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb):
 
-| Nhóm | Tham số | Default hiện tại | Ghi chú / Lý do chọn |
-| :--- | :--- | :--- | :--- |
-| **Lịch 12k** | `total_iters` | `12000` | `S1/S2/S3/S4/S5 = 1.5k / 2.0k / 3.5k / 3.0k / 2.0k` |
-| | `bridge_schedule.phase_fractions` | `(0.125, 0.29166, 0.58333, 0.83333, 1.0)` | Mốc `1500 / 3500 / 7000 / 10000 / 12000`; `ema_start = 750` |
-| **Augmentation** | `aug.strong_aug` / `erasing` / `stage1_only` | `True` / `True` / `True` | Chống overfit RGB Stage 1 (`+7.32%`), tắt từ Stage 2 để bảo toàn `AP_large` & `AP75` |
-| | Small-Patch MIC (`ir_real`) | `prob=0.8, patch=32, ratio=0.35` | Domain regularization chuẩn trên `ir_real` |
-| **Batch & LR** | `batch_size` × `grad_accum_steps` | `4 × 1` | `accum=2` tốn `2.2×` thời gian và dao động mạnh trên COCO pretrained |
-| | `base_lr` / `warmup_iters` / `cosine_start` | `0.004` / `1000` / `0.6` (`step 7200`) | `backbone_lr_mult = 1.0` (`0.5` kìm `layer3–layer4` thích nghi sang IR) |
-| | `min_lr_ratio` | `0.1` *(đang theo dõi lại `0.25` ở D5)* | Sàn cuối `0.0004` (hoặc `0.001` khi `--min-lr-ratio 0.25`) |
+| Nhóm | Tham số | Default (`feat/clean-rgb-oracle-kd`) | Nhánh nền (`feat/privileged-rgb-kd`) | Ghi chú / Lý do chọn |
+| :--- | :--- | :--- | :--- | :--- |
+| **Lịch 12k** | `total_iters` | `12000` | `12000` | `S1/S2/S3/S4/S5 = 1.5k / 2.0k / 3.5k / 3.0k / 2.0k` |
+| | `bridge_schedule.phase_fractions` | `(0.125, 0.29166, 0.58333, 0.83333, 1.0)` | `(0.125, 0.29166, 0.58333, 0.83333, 1.0)` | Mốc `1500 / 3500 / 7000 / 10000 / 12000`; `ema_start = 750` |
+| **Ngưỡng KD (D1)** | `distill.ir_teacher.phase4` | **`(0.015, 0.35)`** | `(0.030, 0.25)` | Khóa cứng Stage 5 bằng `phase3` để triệt ảo giác nền `87% bgFP` |
+| **Augmentation** | `aug.strong_aug` / `erasing` / `stage1_only` | `True` / **`False`** / `True` | `True` / `True` / `True` | Chống overfit RGB Stage 1, tắt `RandomErasing` để giữ sạch biên vật thể nhỏ |
+| | Small-Patch MIC (`ir_real`) | `prob=0.8, patch=32, ratio=0.35` | `prob=0.8, patch=32, ratio=0.35` | Domain regularization chuẩn trên `ir_real` |
+| **Batch & LR** | `batch_size` × `grad_accum_steps` | `4 × 1` | `4 × 1` | `accum=2` tốn `2.2×` thời gian và dao động mạnh trên COCO pretrained |
+| | `base_lr` / `warmup_iters` / `cosine_start` | `0.004` / `1000` / `0.6` (`step 7200`) | `0.004` / `1000` / `0.6` | `backbone_lr_mult = 1.0` (`0.5` kìm `layer3–layer4` thích nghi sang IR) |
+| | `min_lr_ratio` | **`0.25`** (sàn `0.001`) | `0.10` (sàn `0.0004`) | Khớp cả 2 mốc kỷ lục đỉnh (`39.17 AP` & `73.96 AP50`), giữ lực GT ở Stage 5 |
+| **Clean RGB & FC** | `pretrained_rgb_teacher` / `key` | `None` / `"rgb_teacher"` | *(chưa có)* | Truyền `--pretrained-rgb-teacher weights/best_rgb_teacher.pth` để kích hoạt Frozen RGB Oracle |
+| | `color_consistency_use_projector` | `False` | *(chưa có)* | Bật bằng `--fc-use-projector` (`1×1 Conv2d` `dirac_` cho `P3–P5`, bỏ khi inference) |
 
-### 6.2. Lệnh chạy chuẩn trên GPU server
+### 6.2. Lệnh chạy 3 bản thực nghiệm chuẩn trên GPU server (`feat/clean-rgb-oracle-kd`)
 
+**Bước 0 — Tải Frozen `teacher_rgb_clean` (`best_rgb_teacher.pth`, `step = 3,500`) từ Kaggle:**
+```bash
+mkdir -p weights
+kaggle kernels output phamduccuong05/flir-pretrain-clean-rgb-teacher-6k -p weights_clean_rgb
+cp weights_clean_rgb/output_clean_rgb_teacher_6k/best_rgb_teacher.pth weights/best_rgb_teacher.pth
+```
+
+**Mẫu script chạy chung (thay `RUN_NAME` và `EXTRA_FLAGS` theo bảng 3 bản phía dưới):**
 ```bash
 DATA=/home/intern/D3T/data/align
 GAN="$PWD/latest_net_G_A.pth"
-OUT="$PWD/outputs/priv_rgb_r50_12k_default"
+CLEAN_RGB="$PWD/weights/best_rgb_teacher.pth"
+
+# Chọn 1 trong 3 bản:
+#   R1 (NoFC):           RUN_NAME="exp_R1_clean_priv_nofc_12k"      EXTRA_FLAGS="--color-consistency-weight 0 --gan-feature-consistency-weight 0"
+#   R2 (CleanFC-NoProj): RUN_NAME="exp_R2_clean_priv_fc_noproj_12k" EXTRA_FLAGS="--no-fc-use-projector"
+#   R3 (CleanFC-Proj):   RUN_NAME="exp_R3_clean_priv_fc_proj_12k"   EXTRA_FLAGS="--fc-use-projector"
+RUN_NAME="exp_R3_clean_priv_fc_proj_12k"
+EXTRA_FLAGS="--fc-use-projector"
+OUT="$PWD/outputs/$RUN_NAME"
 mkdir -p "$OUT"
 
 nohup bash -c '
@@ -192,6 +213,9 @@ nohup bash -c '
     --output_dir "'"$OUT"'" \
     --workflow gan_bridge \
     --gan-weights "'"$GAN"'" \
+    --pretrained-rgb-teacher "'"$CLEAN_RGB"'" \
+    --pretrained-rgb-teacher-key rgb_teacher \
+    '"$EXTRA_FLAGS"' \
     --eval-pseudo-labels
 
   for ckpt in best_ir_teacher.pth best_model.pth final_model.pth; do
@@ -206,6 +230,16 @@ nohup bash -c '
         --output "'"$OUT"'/coco_ir_${stem}_all.json"
     fi
   done
+
+  python tools/diagnose_slow_teacher.py curves \
+    --run "'"$RUN_NAME"'='"$OUT"'" \
+    --output-dir "'"$OUT"'/diag_curves"
+
+  python tools/diagnose_slow_teacher.py checkpoint \
+    --checkpoint "'"$OUT"'/final_model.pth" \
+    --data-root "'"$DATA"'" \
+    --output-dir "'"$OUT"'/diag_ckpt_final" \
+    --phase phase4 --max-images 256 --num-vis 12
 ' > "$OUT/nohup.log" 2>&1 &
 
 echo "PID=$! | Log: $OUT/nohup.log"
@@ -213,10 +247,13 @@ tail -f "$OUT/nohup.log"
 ```
 
 ### 6.3. Cờ override nhanh khi chạy ablation
-- Tắt `StrongAug`: `--no-strong-aug` (hoặc bật cả 5 stage: `--strong-aug-all-stages`)
-- Đổi sàn LR về mốc đỉnh cũ: `--min-lr-ratio 0.25`
+- Tắt `StrongAug`: `--no-strong-aug` (hoặc bật lại `RandomErasing`: `--strong-aug-erasing`; bật cả 5 stage: `--strong-aug-all-stages`)
+- Đổi ngưỡng Stage 5 `ir_teacher`: `--ir-phase4-top-ratio 0.030 --ir-phase4-min-hm 0.25` (mặc định đang khóa D1 ở `0.015 / 0.35`)
+- Đổi sàn LR: `--min-lr-ratio 0.1` (mặc định đang là `0.25`)
+- Bật / tắt Frozen `teacher_rgb_clean`: truyền hoặc bỏ `--pretrained-rgb-teacher <ckpt>` (`--pretrained-rgb-teacher-key rgb_teacher|student`)
+- Bật / tắt `1×1 Conv Projector`: `--fc-use-projector` / `--no-fc-use-projector`
 - Đổi lịch về `58fd5fb` (`2k/2k/3.5k/2.5k/2k`): `--bridge-phase-fractions 0.16666 0.33333 0.625 0.83333 1.0`
 - Tắt `teacher_slow` trên `ir_real` (`E1`): `--bridge-ir-real-rgb-weights 0 0 0 0 0`
-- Tắt `Feature Consistency` (`E2`): `--color-consistency-weight 0 --gan-feature-consistency-weight 0`
+- Tắt `Feature Consistency` (`E2` / `R1`): `--color-consistency-weight 0 --gan-feature-consistency-weight 0`
 - Tắt `Privileged RGB KD` (`E0_no_priv`): `--bridge-inter-privileged-rgb-weights 0 0 0 0 0 --bridge-ir-gan-privileged-rgb-weights 0 0 0 0 0`
 - Chẩn đoán offline Confirmation Bias & vẽ bbox cứu GT: xem `python tools/diagnose_slow_teacher.py --help` và [docs/PSEUDO_LABEL_EVALUATION.md](../docs/PSEUDO_LABEL_EVALUATION.md).

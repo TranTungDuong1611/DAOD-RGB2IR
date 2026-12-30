@@ -347,16 +347,19 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/privileged-rgb-kd` (12k schedule: `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`,
-        Stage-1-only `StrongAug`, `min_lr_ratio=0.1`, `backbone_lr_mult=1.0`, `grad_accum_steps=1`)
-        with Kaggle FLIR and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`,
-        including auto-unpacked Kaggle checkpoint directories). `workers=0` is required for in-memory
-        embedded modules. `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004`
-        (`0.016 * 4/16`). All upgrades remain cleanly toggleable via `strong_aug`,
-        `strong_aug_erasing`, `strong_aug_stage1_only`, `grad_accum_steps`, `min_lr_ratio`, and
-        `backbone_lr_mult` + `trainable_backbone_layers`. `eval_model_key="all"` evaluates `student`,
-        `ir_teacher`, and `rgb_teacher` automatically after training. Set `resume` to continue an
-        interrupted run, or keep `None` to train from scratch.
+        Defaults match `feat/clean-rgb-oracle-kd` (12k schedule: `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`,
+        Stage-1-only `StrongAug` without `RandomErasing`, `min_lr_ratio=0.25`, `backbone_lr_mult=1.0`,
+        `grad_accum_steps=1`, and D1 Stage-5 lock `ir_teacher.phase4=(0.015, 0.35)`) with Kaggle FLIR
+        and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
+        Kaggle checkpoint directories). `workers=0` is required for in-memory embedded modules.
+        `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004` (`0.016 * 4/16`).
+        To run the 3 Frozen Clean RGB Oracle experiments, set `pretrained_rgb_teacher` to your
+        `best_rgb_teacher.pth` path (with `pretrained_rgb_teacher_key="rgb_teacher"`), then toggle:
+        - **Run 1 (`NoFC`):** `color_consistency_weight=0.0`, `gan_feature_consistency_weight=0.0`
+        - **Run 2 (`CleanFC-NoProj`):** `color_consistency_weight=0.5`, `gan_feature_consistency_weight=0.25`, `color_consistency_use_projector=False`
+        - **Run 3 (`CleanFC-Proj`):** `color_consistency_weight=0.5`, `gan_feature_consistency_weight=0.25`, `color_consistency_use_projector=True`
+        `eval_model_key="all"` evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after
+        training. Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
         _cell("SETTINGS = " + pprint.pformat(effective_settings, sort_dicts=False, width=95) + "\n", "settings"),
         _cell('''

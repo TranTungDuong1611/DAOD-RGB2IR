@@ -1,16 +1,18 @@
-# FCOS: RGB, SAGA, GAN-IR and real IR
+# FCOS: RGB, Intermediate Bridge, GAN-IR and Real IR
 
-Use `--workflow gan_bridge` to train a detector with two intermediate domains.
-Each iteration uses one domain batch. The scheduler spreads domains according to
-the ratios below, rather than training on long contiguous domain blocks.
+Use `--workflow gan_bridge` to train a detector with two intermediate domains:
+a synthetic intermediate view (`randommono_clahe_bezier` by default, or `saga`)
+and a frozen RGB→IR GAN view (`ir_gan`). Each iteration uses one domain batch.
+The scheduler interleaves domains according to the 5-stage ratios below rather
+than training on long contiguous domain blocks.
 
-| Stage | End of run | RGB | SAGA | GAN-IR | Real IR |
+| Stage | Default End (`12,000` iters) | RGB | Intermediate (`randommono_clahe_bezier` / `saga`) | GAN-IR | Real IR |
 | --- | --- | --- | --- | --- | --- |
-| 1: RGB warmup | 20% | 100% | 0% | 0% | 0% |
-| 2: introduce bridges | 40% | 50% | 30% | 20% | 0% |
-| 3: gradual transition | 60% | 30% | 30% | 30% | 10% |
-| 4: GAN-heavy adaptation | 80% | 20% | 20% | 40% | 20% |
-| 5: target focus | 100% | 10% | 10% | 20% | 60% |
+| 1: RGB warmup | `12.5%` (`1,500`) | 100% | 0% | 0% | 0% |
+| 2: introduce bridges | `29.2%` (`3,500`) | 50% | 30% | 20% | 0% |
+| 3: gradual transition | `58.3%` (`7,000`) | 30% | 30% | 30% | 10% |
+| 4: GAN-heavy adaptation | `83.3%` (`10,000`) | 20% | 20% | 40% | 20% |
+| 5: target focus | `100.0%` (`12,000`) | 20% | 10% | 30% | 40% |
 
 Counts approach the requested ratios over time; short stages may not contain a
 complete ratio period. Stage boundaries round upward to whole iterations. For
@@ -18,28 +20,42 @@ fewer than five iterations, some later stages can be empty.
 
 ## Run
 
-The existing project environment must provide PyTorch, Torchvision and the
-evaluation dependencies. No additional production packages are needed.
+The existing project environment must provide PyTorch, Torchvision, OpenCV
+(with `cv2.createCLAHE`), and `pycocotools` for COCO evaluation.
 
 ```bash
 python example_flir.py \
   --data_root /path/to/flir/align \
   --workflow gan_bridge \
   --gan-weights /path/to/latest_net_G_A.pth \
-  --output_dir output_flir/gan_bridge \
-  --total_iters 10000 --batch_size 4 --workers 4 --device cuda \
-  --bridge-ratios '10:0:0:0,5:3:2:0,3:3:3:1,2:2:4:2,1:1:2:6' \
-  --bridge-phase-fractions 0.2 0.4 0.6 0.8 1.0
+  --pretrained-rgb-teacher /path/to/best_rgb_teacher.pth \
+  --pretrained-rgb-teacher-key rgb_teacher \
+  --fc-use-projector \
+  --output_dir outputs/gan_bridge_clean_rgb \
+  --eval-pseudo-labels
 ```
 
 In PowerShell, put the command on one line or replace the shell continuation
 backslashes with PowerShell backticks. Paths above are placeholders.
 
-`--bridge-phase-fractions` gives five cumulative stage end fractions. For example,
-`0.15 0.35 0.60 0.80 1.0` allocates more time to the middle stage. The legacy
-`--phase1-end`, `--phase2-end` and `--phase3-end` flags are rejected for this workflow
-because they cannot describe its five stages. Teacher initialization defaults to
-the bridge warmup end; an explicit `--ema-start` must equal that boundary.
+Key default settings on `feat/clean-rgb-oracle-kd`:
+- `total_iters = 12000`, `batch_size = 4`, `grad_accum_steps = 1`, `base_lr = 0.004`,
+  `warmup_iters = 1000`, `cosine_decay_start_fraction = 0.6`, `min_lr_ratio = 0.25` (floor `0.001`).
+- `strong_aug = True`, `strong_aug_erasing = False`, `strong_aug_stage1_only = True`
+  (mild photometric + Small-Patch MIC `prob=0.8, patch=32, ratio=0.35` on `ir_real` in Stages 2–5).
+- **D1 Stage-5 IR threshold lock:** `ir_teacher.phase4 = (0.015, 0.35)` matching `phase3`
+  (override via `--ir-phase4-top-ratio` and `--ir-phase4-min-hm`).
+- **Optional Frozen Clean RGB Oracle:** `--pretrained-rgb-teacher <ckpt>` (with
+  `--pretrained-rgb-teacher-key rgb_teacher|student`, default `rgb_teacher`).
+- **Optional Feature Consistency Projector:** `--fc-use-projector` / `--no-fc-use-projector`
+  (default `False`).
+
+`--bridge-phase-fractions` gives five cumulative stage end fractions (default
+`0.125 0.29166 0.58333 0.83333 1.0`). The legacy `--phase1-end`, `--phase2-end`
+and `--phase3-end` flags are rejected for this workflow because they cannot
+describe its five stages. Teacher initialization defaults to half of Stage 1
+(`ema.start_steps = 750` at `12,000` iters) to warm-smooth `teacher_slow` (`rgb_teacher`),
+then seeds `teacher_ir` from `teacher_slow` at the start of Stage 2.
 
 `--domain-sampling` controls the original curriculum workflow. The GAN bridge
 always uses per-iteration interleaving. `--workflow curriculum` and
@@ -74,46 +90,53 @@ channel is repeated three times for FCOS. Translation is done one image at a tim
 to limit generator activation memory. Odd spatial sizes are padded on the bottom
 and right, then cropped back to their original size.
 
-## Views, GT and teacher updates
+## Views, GT, 3-Role Teacher Routing & Feature Consistency
 
-RGB, SAGA and GAN-IR each consume a batch from the same labeled RGB loader. SAGA
-and GAN-IR are generated independently from RGB. Real IR uses the unlabeled IR
-loader. Shared horizontal flipping happens before appearance conversion, and the
-teacher/student detector forwards reuse the student's selected resize.
+RGB, Intermediate (`randommono_clahe_bezier` or `saga`), and GAN-IR each consume
+a batch from the same labeled RGB loader (with LVIS Repeat Factor Sampling
+`rgb_rfs_threshold=0.25`). Real IR uses the unlabeled IR loader. Shared horizontal
+flipping happens before appearance conversion, and teacher/student detector
+forwards reuse the student's selected resize.
 
-| Appearance | GT | Teacher / EMA after warmup |
-| --- | --- | --- |
-| RGB | Yes | RGB |
-| SAGA in stage 2 | Yes | RGB |
-| SAGA in stages 3–5 | Yes | IR |
-| GAN-IR | Yes, inherited from RGB | IR |
-| Real IR | No | IR |
+When `--pretrained-rgb-teacher` is supplied, the workflow activates **3 distinct
+teacher roles** with **zero extra teacher forwards per step** (at most 2 KD terms
+per step):
+1. **`teacher_ir`** (Fast EMA of `student`): target-domain adaptation on `intermediate` (S3–S5), `ir_gan` (S2–S5), and `ir_real` (S3–S5).
+2. **`teacher_slow`** (Slow EMA of `student`, key `"rgb_teacher"` in checkpoints): temporal anti-confirmation-bias anchor on `rgb` (S2–S5) and `ir_real` (S3–S5, weights `0.5 / 0.4 / 0.3`).
+3. **`teacher_rgb_clean`** (Frozen RGB Oracle, `eval() + requires_grad=False`, never EMA-updated): replaces `teacher_slow` **only** on paired-RGB domains (`intermediate` and `ir_gan`) for both **Privileged RGB KD** and **Feature Consistency** (one shared RGB forward reused by both losses). Never runs on `ir_real`.
 
-SAGA blends object regions toward grayscale using source GT boxes; its background
-stays RGB before student photometric augmentation. The student and teacher alpha
-defaults, per stage, are:
+| Stage & Domain | GT | KD Teacher(s) (weights) | Feature Consistency Teacher | EMA Target |
+| --- | --- | --- | --- | --- |
+| S1 (`rgb`) | Yes | None | Off | `teacher_slow` (from `ema_start`) |
+| S2–S5 (`rgb`) | Yes | `teacher_slow` (`1.0`) | Off | `teacher_slow` |
+| S2 (`intermediate`) | Yes | `teacher_rgb_clean` (`1.0`, or `teacher_slow` if unset) | `teacher_rgb_clean` (reused) | `teacher_slow` |
+| S3–S5 (`intermediate`) | Yes | `teacher_ir` + `teacher_rgb_clean(rgb)` (`0.4 / 0.3 / 0.2`) | `teacher_rgb_clean` (reused) | `teacher_ir` |
+| S2–S5 (`ir_gan`) | Yes | `teacher_ir` + `teacher_rgb_clean(rgb)` (`0.4 / 0.3 / 0.2 / 0.1`) | `teacher_rgb_clean` (reused) | `teacher_ir` |
+| S3–S5 (`ir_real`) | **No** | `teacher_ir` + **`teacher_slow`** (`0.5 / 0.4 / 0.3`) | Off | `teacher_ir` |
 
-```text
-student: 1.0 0.75 0.50 0.25 0.25
-teacher: 1.0 0.75 0.50 0.50 0.25
-```
+**Feature Consistency (`P3–P5` object-level ROIAlign `3×3` cosine):**
+- Controlled by `--color-consistency-weight` (default `0.5` on `intermediate`),
+  `--gan-feature-consistency-weight` (default `0.25` on `ir_gan`), and
+  `--feature-consistency-stage5-scale` (default `0.5`).
+- With `--fc-use-projector`, an identity-initialized (`nn.init.dirac_`) per-level
+  `1×1 Conv2d(C, C, bias=False)` (`FeatureConsistencyProjector`) projects `student_rois`
+  into the teacher's feature space before cosine alignment. It trains jointly at `base_lr`,
+  is saved/restored in checkpoints for resume, and is discarded at inference without
+  modifying `student.state_dict()`.
 
-They are configurable with `--bridge-saga-student-alphas` and
-`--bridge-saga-teacher-alphas`, each taking five values in `[0,1]`.
+When `--intermediate-domain saga` is selected, SAGA blends object regions toward
+grayscale using source GT boxes; student/teacher alphas default to
+`1.0 0.0 0.0 0.0 0.0` and `1.0 1.0 0.0 0.0 0.0` (configurable via
+`--bridge-saga-student-alphas` and `--bridge-saga-teacher-alphas`).
 `--bridge-saga-teachers` defaults to `none rgb ir ir ir`.
 
-The student starts with the existing FCOS initialization options. Stage 1 trains
-the student with RGB GT, then copies its warmed weights into both teachers at the
-first post-warmup iteration. Selected teacher parameters/buffers subsequently
-follow the existing EMA implementation after a successful student update. Both
-teachers are required for `gan_bridge`.
-
 The five domain stages map to the existing four loss/HM policies as
-`phase1, phase2, phase3, phase3, phase4`. Dense FCOS distillation, HM filtering and
-component loss weights are retained. In the final stage, all source-derived
-batches keep a positive GT weight, controlled by `--bridge-source-sup-weight`
-(default `1.0`). Real IR never receives GT. RTC and Direct Gate are not part of
-this workflow.
+`phase1, phase2, phase3, phase3, phase4`, with `ir_teacher.phase4` locked to
+`(0.015, 0.35)` by default (D1). Dense FCOS distillation, class-balanced HM
+filtering (`class_balance_min_share=0.15`, `class_min_hm_scales=(0.9, 1.0, 0.75)`),
+and component loss weights are retained. In Stage 5, source-derived batches keep
+GT weight controlled by `--bridge-source-sup-weight` (default `0.65`). Real IR
+never receives GT. RTC and Direct Gate are not part of this workflow.
 
 ## Resume and logs
 
@@ -123,7 +146,9 @@ Repeat the same training command and add:
 --resume output_flir/gan_bridge/final_model.pth
 ```
 
-Checkpoints contain student, both teachers, optimizer, LR scheduler, domain
+Checkpoints contain `student`, `rgb_teacher` (`teacher_slow`), `ir_teacher`,
+optional `fc_projector` (when `--fc-use-projector` is enabled, restored strictly on
+resume), `clean_rgb_teacher_source` metadata, optimizer, LR scheduler, domain
 allocation progress, global step, teacher initialization state and evaluation
 history. Metadata contains only model settings for standalone COCO evaluation.
 Training restores runtime state directly, without comparing experiment metadata
@@ -169,10 +194,12 @@ cannot establish.
 ## Verification
 
 ```bash
-python -m unittest discover -s tests -v
+python -m pytest tests -q
 ```
 
-The bridge tests include range/shape contracts, strict weight loading, SAGA masks,
-all five domain allocations, full short training with small model doubles, dense
-distillation with a real Torchvision FCOS head and lightweight backbone, freezing,
-GT on source routes, teacher/EMA routing, saved progress and metadata-free resume.
+The test suite includes bridge range/shape contracts, strict weight loading, SAGA
+and `randommono_clahe_bezier` views, all five domain allocations, 3-role teacher
+routing & zero-extra-forward guarantees (`tests/test_clean_rgb_oracle_kd.py`),
+`FeatureConsistencyProjector` identity parity & strict checkpoint resume, dense
+distillation with a real Torchvision FCOS head and lightweight backbone, standalone
+Kaggle notebook SHA-256 sync, and offline pseudo-label diagnostics.

@@ -35,9 +35,10 @@ Both `<annotation>` and the FLIR-exported `<Annotation>` roots are accepted.
 
 An audit is due at completed iterations 500, 1000, 1500, etc., once EMA teachers
 are initialized. It is independent of the current RGB/IR training route because
-it uses separate IR validation loaders. With the default EMA start at 2000,
-the first eligible audit is normally at completed step 2001, followed by 2500,
-3000, etc. Missed warmup ticks are not replayed. Each enabled teacher gets its
+it uses separate IR validation loaders. With the default `gan_bridge` 12k EMA start
+at `750` (or `curriculum` default `2000`), the first eligible audit runs once the
+relevant teacher is initialized, followed by every `--pseudo-label-eval-interval`
+steps (`500`). Missed warmup ticks are not replayed. Each enabled teacher gets its
 own pass (`rgb`, `ir`, or both according to `--teacher-mode`).
 
 Periodic audits use the same subset of up to 256 validly annotated IR images
@@ -118,3 +119,27 @@ Tests exercise real FCOS with a small backbone, checking geometry, metrics,
 availability, scheduling, resume, forward counts, and identical losses,
 gradients, weights, optimizer/LR state, and RNG with diagnostics on/off and
 with changed/missing audit GT. Full FLIR/GPU training is a separate check.
+
+## Offline confirmation-bias & matched-threshold diagnostics
+
+Because online `pseudo_label_eval.jsonl` evaluates `rgb_teacher` (`teacher_slow`)
+under `rgb_teacher` thresholds (`top 4–6%`) and `ir_teacher` under `ir_teacher`
+thresholds (`top 1.5–3%`), use `tools/diagnose_slow_teacher.py` after training
+for matched-threshold `ir_real` audits, multi-run confirmation-bias curves,
+weight-lag measurement, disagreement GT rescue analysis, and bounding-box
+visualizations:
+
+```bash
+# 1. Compare pseudo-label curves across runs
+python tools/diagnose_slow_teacher.py curves \
+  --run R1=outputs/exp_R1_clean_priv_nofc_12k \
+  --run R3=outputs/exp_R3_clean_priv_fc_proj_12k \
+  --output-dir outputs/diag_curves
+
+# 2. Matched-threshold checkpoint audit + bbox visualizations on IR Val
+python tools/diagnose_slow_teacher.py checkpoint \
+  --checkpoint outputs/exp_R3_clean_priv_fc_proj_12k/final_model.pth \
+  --data-root /path/to/flir/align \
+  --output-dir outputs/exp_R3_clean_priv_fc_proj_12k/diag_ckpt_final \
+  --phase phase4 --max-images 256 --num-vis 12
+```
