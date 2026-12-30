@@ -18,6 +18,10 @@ from models.fcos_models import (
     load_frozen_rgb_teacher,
 )
 from optimization import build_lr_scheduler, build_optimizer
+from randommono_srd import (
+    fit_target_ir_spectral_stats_from_paths,
+    fit_target_ir_spectral_stats_from_tensors,
+)
 from scheduler import BridgeDomainScheduler, CurriculumScheduler
 from training.data_flow import RouteDataFlow
 from trainer import CurriculumDomainAdaptationTrainer
@@ -115,7 +119,9 @@ def build_training(
         )
     fc_projector = None
     if config.loss.color_consistency_use_projector and config.workflow != "rgb_baseline":
-        backbone = getattr(getattr(getattr(student, "adapter", None), "model", None), "backbone", None)
+        adapter = getattr(student, "adapter", None)
+        detector = getattr(adapter, "detector", None) or getattr(adapter, "model", None)
+        backbone = getattr(detector, "backbone", None)
         out_channels = int(getattr(backbone, "out_channels", 256))
         fc_projector = build_fc_projector(
             config.loss.color_consistency_levels,
@@ -149,9 +155,42 @@ def build_training(
     )
     # Wire the assembled dependencies into the orchestrator. Run lifecycle
     # decisions such as resume, initial evaluation, and final save stay outside.
+    augmentor = StudentAugmentor(config)
+    if (
+        config.workflow in {"curriculum", "gan_bridge"}
+        and config.intermediate_domain == "randommono_srd"
+    ):
+        srd_cfg = config.randommono_srd
+        ir_paths = getattr(ir_train_loader.dataset, "ir_paths", None)
+        if ir_paths:
+            ir_stats = fit_target_ir_spectral_stats_from_paths(
+                ir_paths,
+                num_bins=srd_cfg.rpsd_num_bins,
+                max_samples=srd_cfg.stats_max_samples,
+                seed=srd_cfg.stats_seed,
+                device=device,
+            )
+        else:
+            ir_stats = fit_target_ir_spectral_stats_from_tensors(
+                ir_train_loader,
+                num_bins=srd_cfg.rpsd_num_bins,
+                max_samples=srd_cfg.stats_max_samples,
+                device=device,
+            )
+        augmentor.randommono_srd.set_target_stats(ir_stats)
+        logger.info(
+            "RandomMono-SRD target IR stats (disjoint unlabeled ir_train): "
+            "n=%d bins=%d mean=%.3f±%.3f std=%.3f±%.3f",
+            ir_stats.num_images,
+            ir_stats.num_bins,
+            ir_stats.img_mean_mu,
+            ir_stats.img_mean_std,
+            ir_stats.img_std_mu,
+            ir_stats.img_std_std,
+        )
     data_flow = RouteDataFlow(
         rgb_train_loader, ir_train_loader, device=device,
-        augmentor=StudentAugmentor(config), gan_translator=gan_translator,
+        augmentor=augmentor, gan_translator=gan_translator,
     )
     scheduler = (
         BridgeDomainScheduler(config.bridge_schedule, config.total_iters)

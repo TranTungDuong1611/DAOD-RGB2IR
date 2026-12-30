@@ -41,6 +41,13 @@ def save_checkpoint(trainer, filename: str) -> None:
         "ema_updates": dict(trainer.ema_updates),
         "evaluation": None if evaluator is None else evaluator.state_dict(),
     }
+    srd_bridge = getattr(
+        getattr(getattr(trainer, "data_flow", None), "augmentor", None),
+        "randommono_srd",
+        None,
+    )
+    if srd_bridge is not None and srd_bridge.stats is not None:
+        payload["ir_spectral_stats"] = srd_bridge.state_dict()
     torch.save(payload, path)
     logger.info("Checkpoint saved -> %s", path)
 
@@ -102,6 +109,14 @@ def load_checkpoint(trainer, path: str) -> None:
             name: (fallback if name in trainer.initialized_teachers else 0)
             for name in ("rgb", "ir")
         }
+    srd_bridge = getattr(
+        getattr(getattr(trainer, "data_flow", None), "augmentor", None),
+        "randommono_srd",
+        None,
+    )
+    saved_srd_stats = checkpoint.get("ir_spectral_stats")
+    if srd_bridge is not None and saved_srd_stats is not None:
+        srd_bridge.load_state_dict(saved_srd_stats)
     logger.info("Resumed from step %s", trainer.global_step)
 
 

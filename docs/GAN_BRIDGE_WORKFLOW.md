@@ -1,18 +1,19 @@
 # FCOS: RGB, Intermediate Bridge, GAN-IR and Real IR
 
 Use `--workflow gan_bridge` to train a detector with two intermediate domains:
-a synthetic intermediate view (`randommono_clahe_bezier` by default, or `saga`)
-and a frozen RGB→IR GAN view (`ir_gan`). Each iteration uses one domain batch.
-The scheduler interleaves domains according to the 5-stage ratios below rather
-than training on long contiguous domain blocks.
+a synthetic intermediate view (`randommono_srd` by default, or
+`randommono_clahe_bezier` / `saga`) and a frozen RGB→IR GAN view (`ir_gan`). Each
+iteration uses one domain batch. The scheduler interleaves domains according to
+the 5-stage **`E5_v2` Stage-2-Only `SRD`** ratios below rather than training on
+long contiguous domain blocks.
 
-| Stage | Default End (`12,000` iters) | RGB | Intermediate (`randommono_clahe_bezier` / `saga`) | GAN-IR | Real IR |
+| Stage | Default End (`12,000` iters) | RGB | Intermediate (`randommono_srd` / `randommono_clahe_bezier` / `saga`) | GAN-IR | Real IR |
 | --- | --- | --- | --- | --- | --- |
 | 1: RGB warmup | `12.5%` (`1,500`) | 100% | 0% | 0% | 0% |
-| 2: introduce bridges | `29.2%` (`3,500`) | 50% | 30% | 20% | 0% |
-| 3: gradual transition | `58.3%` (`7,000`) | 30% | 30% | 30% | 10% |
-| 4: GAN-heavy adaptation | `83.3%` (`10,000`) | 20% | 20% | 40% | 20% |
-| 5: target focus | `100.0%` (`12,000`) | 20% | 10% | 30% | 40% |
+| 2: anti-shock dual bridge | `29.2%` (`3,500`) | 50% | 30% (`600` SRD) | 20% (`400`) | 0% |
+| 3: GAN-dominant transition | `58.3%` (`7,000`) | 30% | 0% | 60% (`2,100`) | 10% |
+| 4: GAN-heavy adaptation | `83.3%` (`10,000`) | 20% | 0% | 60% (`1,800`) | 20% |
+| 5: target focus | `100.0%` (`12,000`) | 20% | 0% | 40% (`800`) | 40% |
 
 Counts approach the requested ratios over time; short stages may not contain a
 complete ratio period. Stage boundaries round upward to whole iterations. For
@@ -38,7 +39,13 @@ python example_flir.py \
 In PowerShell, put the command on one line or replace the shell continuation
 backslashes with PowerShell backticks. Paths above are placeholders.
 
-Key default settings on `feat/clean-rgb-oracle-kd`:
+Key default settings on `feat/unified-srd-clean-rgb-oracle`:
+- **Intermediate domain (`--intermediate-domain randommono_srd`):** pure-PyTorch GPU 6-step
+  `RandomMono-SRD` (letterbox-fixed `04f759a`) calibrated once on disjoint unlabeled `ir_train`
+  (48-bin 1D Radial PSD + Gamma-Anchored DC + MAD Haar SWT Denoise + Noise-Gated DDE).
+  Switchable to `randommono_clahe_bezier` or `saga`; toggle denoising with `--srd-denoise` / `--no-srd-denoise`.
+- **`E5_v2` Stage-2-Only `SRD` ratios:** `10:0:0:0 → 5:3:2:0 → 3:0:6:1 → 2:0:6:2 → 2:0:4:4`
+  (keeps `SRD` anti-shock buffer in Stage 2, then reallocates Stages 3–5 budget to `ir_gan` = `5,100` iters).
 - `total_iters = 12000`, `batch_size = 4`, `grad_accum_steps = 1`, `base_lr = 0.004`,
   `warmup_iters = 1000`, `cosine_decay_start_fraction = 0.6`, `min_lr_ratio = 0.25` (floor `0.001`).
 - `strong_aug = True`, `strong_aug_erasing = False`, `strong_aug_stage1_only = True`
@@ -92,7 +99,7 @@ and right, then cropped back to their original size.
 
 ## Views, GT, 3-Role Teacher Routing & Feature Consistency
 
-RGB, Intermediate (`randommono_clahe_bezier` or `saga`), and GAN-IR each consume
+RGB, Intermediate (`randommono_srd`, `randommono_clahe_bezier`, or `saga`), and GAN-IR each consume
 a batch from the same labeled RGB loader (with LVIS Repeat Factor Sampling
 `rgb_rfs_threshold=0.25`). Real IR uses the unlabeled IR loader. Shared horizontal
 flipping happens before appearance conversion, and teacher/student detector
@@ -135,7 +142,7 @@ The five domain stages map to the existing four loss/HM policies as
 `(0.015, 0.35)` by default (D1). Dense FCOS distillation, class-balanced HM
 filtering (`class_balance_min_share=0.15`, `class_min_hm_scales=(0.9, 1.0, 0.75)`),
 and component loss weights are retained. In Stage 5, source-derived batches keep
-GT weight controlled by `--bridge-source-sup-weight` (default `0.65`). Real IR
+GT weight controlled by `--bridge-source-sup-weight` (default `1.0`). Real IR
 never receives GT. RTC and Direct Gate are not part of this workflow.
 
 ## Resume and logs
@@ -148,7 +155,8 @@ Repeat the same training command and add:
 
 Checkpoints contain `student`, `rgb_teacher` (`teacher_slow`), `ir_teacher`,
 optional `fc_projector` (when `--fc-use-projector` is enabled, restored strictly on
-resume), `clean_rgb_teacher_source` metadata, optimizer, LR scheduler, domain
+resume), optional `ir_spectral_stats` (fitted `RandomMono-SRD` target IR spectral stats,
+restored on resume), `clean_rgb_teacher_source` metadata, optimizer, LR scheduler, domain
 allocation progress, global step, teacher initialization state and evaluation
 history. Metadata contains only model settings for standalone COCO evaluation.
 Training restores runtime state directly, without comparing experiment metadata
@@ -197,9 +205,11 @@ cannot establish.
 python -m pytest tests -q
 ```
 
-The test suite includes bridge range/shape contracts, strict weight loading, SAGA
-and `randommono_clahe_bezier` views, all five domain allocations, 3-role teacher
-routing & zero-extra-forward guarantees (`tests/test_clean_rgb_oracle_kd.py`),
-`FeatureConsistencyProjector` identity parity & strict checkpoint resume, dense
-distillation with a real Torchvision FCOS head and lightweight backbone, standalone
-Kaggle notebook SHA-256 sync, and offline pseudo-label diagnostics.
+The test suite includes bridge range/shape contracts, strict weight loading, SAGA,
+`randommono_clahe_bezier`, and `randommono_srd` views (`tests/test_randommono_srd.py`),
+all five `E5_v2` domain allocations, 3-role teacher routing & zero-extra-forward
+guarantees (`tests/test_clean_rgb_oracle_kd.py`), end-to-end unified pipeline &
+checkpoint resume parity (`tests/test_unified_pipeline.py`), `FeatureConsistencyProjector`
+identity parity & strict checkpoint resume, dense distillation with a real Torchvision
+FCOS head and lightweight backbone, standalone Kaggle notebook SHA-256 sync, bridge
+diagnostics (`tests/test_bridge_diagnostics.py`), and offline pseudo-label diagnostics.

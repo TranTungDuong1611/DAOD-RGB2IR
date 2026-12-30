@@ -1,7 +1,7 @@
 # FLIR RGB → IR DAOD: Ablation Study, Benchmarks, Settings & Roadmap
 
-> **Single Source of Truth** cho dự án **FLIR Aligned RGB → IR Unsupervised Domain Adaptive Object Detection** (FCOS + ResNet50-FPN COCO pretrained; nhánh nền `feat/privileged-rgb-kd` và nhánh tích hợp mới nhất `feat/clean-rgb-oracle-kd`).
-> Tổng hợp trọn vẹn không bỏ sót: **(1) Trạng thái chứng minh & TODO**, **(2) Các mốc kỷ lục tốt nhất & full settings**, **(3) Bảng Ablation 5 run có kiểm soát & bằng chứng định lượng**, **(4) Toàn bộ lịch sử các phiên bản thử nghiệm khác (Base cũ, StrongAug/LR, Dynamic KD, Decoupled & GT-Anchored Teacher)**, **(5) 6 Quyết định Thiết kế (`D1–D6`)**, và **(6) Cấu hình mặc định & lệnh chạy chuẩn**.
+> **Single Source of Truth** cho dự án **FLIR Aligned RGB → IR Unsupervised Domain Adaptive Object Detection** (FCOS + ResNet50-FPN COCO pretrained; nhánh hợp nhất **`feat/unified-srd-clean-rgb-oracle`** tổng hợp toàn bộ tinh hoa từ nhánh nền `feat/privileged-rgb-kd`, nhánh Teacher/FC `feat/clean-rgb-oracle-kd`, và nhánh Miền trung gian phổ `feat/spectral-intermediate-domain`).
+> Tổng hợp trọn vẹn không bỏ sót: **(1) Trạng thái chứng minh & TODO**, **(2) Các mốc kỷ lục tốt nhất & full settings**, **(3) Bảng Ablation có kiểm soát (`E0–E2` Teacher/KD/FC, `teacher_rgb_clean`, và `E0–E5_v2` Miền trung gian `RandomMono-SRD`)**, **(4) Toàn bộ lịch sử các phiên bản thử nghiệm khác**, **(5) 7 Quyết định Thiết kế (`D1–D7`)**, và **(6) Cấu hình mặc định & lệnh chạy chuẩn**.
 
 Quy ước đặt tên xuyên suốt:
 - **`teacher_ir`**: Fast EMA của `student` (chuyên gia thích nghi miền đích IR).
@@ -21,6 +21,8 @@ Quy ước đặt tên xuyên suốt:
 | **3. `Feature Consistency` (Consistency Loss)** | **CHƯA CHỨNG MINH ĐƯỢC** *(sẵn sàng test với `teacher_rgb_clean`)* | So **`E0_new` vs `E2` (tắt FC `0/0`)**:<br>• Tắt FC cũ **TĂNG điểm** trên hầu hết chỉ số: `ir_teacher` **`38.87 AP`** (`teacher_slow` **`38.96 AP`**), `student` **`38.42 AP / 72.75 AP50`** (kỷ lục 12k), `AP_small` **`25.94`** (kỷ lục!), `AP_large` **`57.76`**, `person AP50` **`75.25%`**, độ sập S5 thấp nhất 5 run (`-3.92%`).<br>• Nguyên nhân: FC cũ ép trực tiếp `1 - cos` 1-1 không projector vào `teacher_slow` (feature RGB bị pha loãng bởi IR, `RGB person` yếu `~64.5%`). | **SẴN SÀNG KIỂM CHỨNG LẠI** bằng **Frozen `teacher_rgb_clean` (`66.10%` RGB / `66.92%` Zero-Shot IR) + `1×1 Conv Projector`** ở TODO 2–3. |
 | **4. Nguyên nhân sập Stage 5 (`-4% → -8.35%`)** | **ĐÃ CHỨNG MINH XONG** | Tại `step=10,000`, `ir_teacher.phase4` mở ngưỡng `(0.015, 0.35) → (0.030, 0.25)` + `class_balance_min_share=0.15` + `bicycle scale=0.75` (`0.1875`) ép ~256 anchor/batch ảo giác `bicycle` (`HM=0.51–0.56`) trên nền đường trống (`FLIR_10007`, `FLIR_09976`, `FLIR_09931`), đẩy `bgFP` từ `74% → 87%`. | **CHỐT D1**: khóa chặt `ir_teacher.phase4 = (0.015, 0.35)` bằng đúng `phase3`. |
 | **5. `teacher_rgb_clean` (Frozen RGB Oracle học hình dáng)** | **ĐÃ TRAIN XONG** *(TODO 1 hoàn tất)* | Run [Kaggle `flir-pretrain-clean-rgb-teacher-6k`](https://www.kaggle.com/code/phamduccuong05/flir-pretrain-clean-rgb-teacher-6k) (`best_rgb_teacher.pth`, `step=3500`, Self-EMA `key="rgb_teacher"`):<br>• **Kỷ lục `RGB Val`:** **`31.73 AP / 66.10 AP50 / 26.38 AP75`** (`P=66.53 / C=80.73 / B=51.04`, hơn `teacher_slow` `+2.69% AP50` và `+7.10% bicycle`).<br>• **Kỷ lục Zero-Shot `IR Val` (chưa từng thấy IR/GAN):** **`33.92 AP / 66.92 AP50 / 28.93 AP75`** (`AP_S=19.51, B=54.94%`, vượt `Decoupled Pure-RGB` cũ `+4.5→+6.7 AP` / `+7.7→+10.6% AP50`).<br>• Self-EMA thắng `student` thuần **`+0.91 AP` (RGB)** & **`+2.75 AP / +5.17% AP50` (IR 0-shot)**. | **CHỐT DÙNG** `best_rgb_teacher.pth` (`key="rgb_teacher"`) làm Frozen RGB Oracle cho TODO 2–3. |
+| **6. Miền trung gian phổ `RandomMono-SRD` (`feat/spectral-intermediate-domain`, `04f759a`)** | **ĐÃ CHỨNG MINH XONG** | • Chặn cú sốc nhảy thẳng `E1` (`59.00 AP50`, sập `-12.07%` @2k, `cos grad +0.069`, `23.3%` Head ngược chiều): `E2` (`SRD Only`, 0 GAN) đạt **`37.43 / 71.44`** (**`+12.44 AP50`** trên `E1`), `cos grad = +0.450` (`0%` xung đột).<br>• Vượt `CLAHE+Bézier` trên cùng nền 12k: `E5` (`38.92 / 73.20`, `stu 38.53 / 72.66`) > `E0_new` (`38.74 / 73.09`, `stu 38.31 / 72.20`).<br>• Phổ & hình học vượt trội GAN: `1D PSD L1 = 0.093` (vs GAN `0.230`), `Fourier Phase = 0.95` (vs `0.47`), `Small Edge IoU = 0.82` (vs `0.60`), `Small SSIM = 0.96` (vs `0.81`). Fix viền đen warp `04f759a` giảm `-30.2%` nhiễu nền trời đêm. | **CHỐT D7:** thay `CLAHE+Bézier` bằng **`RandomMono-SRD` (`04f759a`)** làm miền trung gian phổ. |
+| **7. Tỷ lệ cầu 2 nhịp — `Stage-2-Only SRD` (`E5_v2`, `84f5b78`)** | **ĐÃ CHỐT THIẾT KẾ** *(đang kiểm chứng `E5_v2`)* | • **`E3` (`IR_GAN Only`)** lập kỷ lục toàn dự án **`39.43 AP / 73.79 AP50 / 36.04 AP75`** (`student 38.72 / 72.77`, `GT_Cov @12k = 91.1%`, trôi S5 `-3.28%`) vì giữ `MID` ở S3–S5 cướp ~43% bước `IR_GAN` (`5,700 → 3,250`).<br>• Nhưng ở **Stage 2 (`@2k→@4k`)**, `E3` nhảy `RGB→50% GAN` làm `student` hẫng `-1.85%`, còn **`5:3:2:0` (`30% SRD + 20% GAN`)** thắng cả `E2` & `E3` (`+0.66% T_ir`, **`+2.16% student`** @3k). | **CHỐT D7 (`E5_v2`):** chỉ dùng `SRD` ở **Stage 2 (`5:3:2:0`)**, tắt sạch `SRD` ở **S3–S5 (`3:0:6:1 → 2:0:6:2 → 2:0:4:4`)** để dồn 100% supervised cho `IR_GAN`. |
 
 ### 1.2. TODO — Việc còn lại cần làm để chứng minh Consistency Loss & hoàn thiện workflow tốt nhất
 
@@ -34,11 +36,16 @@ Quy ước đặt tên xuyên suốt:
   - **Frozen `teacher_rgb_clean` (`--pretrained-rgb-teacher <ckpt>`, `--pretrained-rgb-teacher-key rgb_teacher`):** nạp strict & kiểm tra metadata kiến trúc, khóa cứng `eval() + requires_grad=False`, **chỉ** thay `teacher_slow` trên `saga` (S2–S5) & `ir_gan` (S2–S5) cho cả **Privileged RGB KD** và **Feature Consistency** (**0 thêm lượt forward teacher/step**, tối đa 2 KD loss/step); `teacher_slow` giữ nguyên trên `ir_real` & `rgb` và không bao giờ chạy `teacher_rgb_clean` trên `ir_real` hay EMA nó.
   - **`1×1 Conv Projector` (`--fc-use-projector` / `--no-fc-use-projector`):** khởi tạo đơn vị `nn.init.dirac_` cho từng tầng `P3–P5` (`bias=False`) áp trên `student_rois` trong `color_consistency`, học cùng `base_lr`, lưu/khôi phục strict trong checkpoint khi resume và tự bỏ khi inference (`student.state_dict()` sạch 100%).
   - Đã đồng bộ hoàn toàn sang [notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb](../notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb) và xác minh bằng **`391 passed, 0 failed`** (`tests/test_clean_rgb_oracle_kd.py` + full test suite).
-- [ ] **TODO 3 — Chạy 3 bản đối chứng trên GPU server (cùng nhánh `feat/clean-rgb-oracle-kd`) để chứng minh Consistency Loss & chốt workflow tốt nhất:**
+- [ ] **TODO 3 — Chạy 3 bản đối chứng trên Kaggle / GPU server (cùng nhánh `feat/clean-rgb-oracle-kd`) để chứng minh Consistency Loss & chốt nhánh Teacher/FC:**
   - Cả 3 bản dùng chung: **3 nâng cấp mặc định** (`D1 phase4=(0.015,0.35)`, `min_lr_ratio=0.25`, `StrongAug S1 erasing=False`) + **Frozen `teacher_rgb_clean`** (`best_rgb_teacher.pth`, `key="rgb_teacher"`).
   - **`R1` (`Clean-Priv + FC=0`):** Tắt Feature Consistency (`--color-consistency-weight 0 --gan-feature-consistency-weight 0`) → đo phần tăng thuần từ D1 + LR floor + `erasing=False` + Clean Privileged RGB KD.
   - **`R2` (`Clean-Priv + Clean-FC`, không Projector):** Bật Feature Consistency (`0.5 / 0.25`, `--no-fc-use-projector`) lấy feature từ chính Frozen `teacher_rgb_clean` → so trực tiếp 1-1 với `R1` để chứng minh tác dụng FC khi teacher RGB đã sạch.
-  - **`R3` (`Clean-Priv + Clean-FC + 1×1 Conv Projector`):** Giống hệt `R2` nhưng bật `--fc-use-projector` → chứng minh có cần `1×1 Conv Projector` để nắn hệ trục kênh backbone IR hay không, đồng thời chốt cấu hình vượt kỷ lục `39.17 AP / 73.96 AP50`.
+  - **`R3` (`Clean-Priv + Clean-FC + 1×1 Conv Projector`):** Giống hệt `R2` nhưng bật `--fc-use-projector` → chứng minh có cần `1×1 Conv Projector` để nắn hệ trục kênh backbone IR hay không, đồng thời chốt cấu hình vượt kỷ lục.
+- [x] **TODO 4a — Hợp nhất mã nguồn 2 nhánh vào nhánh tổng `feat/unified-srd-clean-rgb-oracle` (`HOÀN TẤT`):**
+  - Hợp nhất sạch `feat/clean-rgb-oracle-kd` (`D1` khóa Stage 5 `(0.015, 0.35)` + `min_lr_ratio=0.25` + `strong_aug_erasing=False` + Frozen `teacher_rgb_clean` Oracle + `1×1 Conv` FC Projector) với `feat/spectral-intermediate-domain` (`RandomMono-SRD` `04f759a` + lịch `E5_v2` Stage-2-Only `SRD` `10:0:0:0 → 5:3:2:0 → 3:0:6:1 → 2:0:6:2 → 2:0:4:4` + `bridge_diagnostics.py` + `ablation_study/01..03_*.md`).
+  - Checkpoint lưu/khôi phục đồng thời cả `ir_spectral_stats` lẫn `fc_projector`; đã sửa bug đọc `backbone.out_channels` qua `student.adapter.detector` trong `training/bootstrap.py`, đồng bộ lại Kaggle notebook (`56 cells, 47 modules`), và xác minh **409/409 test PASS (`0 failed`)** bao gồm `tests/test_unified_pipeline.py`.
+- [ ] **TODO 4b — Thu kết quả `R1–R3`, `E5_v2` & Chạy bản Tổng Hợp `U1` (`Unified Master`):**
+  - Đợi kết quả `R1–R3` (chọn chế độ FC/Projector thắng cuộc) và `E5_v2` (đối chứng A/B với `E3` `39.43 AP / 73.79 AP50`), sau đó chạy `U1` trên nhánh `feat/unified-srd-clean-rgb-oracle` (kết hợp `RandomMono-SRD` + `E5_v2` Stage-2-Only `SRD` + `D1` + Frozen `teacher_rgb_clean` + nhánh FC/Projector thắng từ `R1–R3`). Nếu `E3` vượt `E5_v2`, chỉ cần override 1 cờ `--bridge-ratios 10:0:0:0,5:0:5:0,3:0:6:1,2:0:6:2,2:0:4:4` cho `U1_e3`.
 
 ---
 
@@ -48,12 +55,13 @@ Toàn bộ kết quả đo bằng **COCO chính thức trên FLIR Aligned `ir_va
 
 | Mốc kỷ lục | Branch / Commit | Checkpoint (`step`) | **`ir_teacher`** (`AP / AP50 / AP75`) | **`teacher_slow`** (`AP / AP50 / AP75`) | **`student`** (`AP / AP50 / AP75`) | `AP_small / AP_large` (`ir_t`) | `P / C / B` (`AP50`) & `RGB Val` | Độ sập S4→S5 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **1. Kỷ lục `AP` & `AP_large`** *(11k All-Time Best)* | `feat/privileged-rgb-kd` (`97dcefa`) | `best_ir` (`7.5k`) | **`39.17 / 73.71 / 35.73`** | ~`38.6 / 73.0 / 35.0` | `— / 71.78 / —` | `25.77` / **`58.20`** | RGB Val ~`63.5` | `-2.45%` (`0.7176 → 0.6931`) |
-| **2. Kỷ lục `AP50`** *(12k Server `58fd5fb`)* | `feat/privileged-rgb-kd` (`58fd5fb`) | `best_ir` (`8.0k`)<br>`best_model` (`10.5k`) | `38.70 /` **`73.96`** `/ 34.18`<br>`38.81 / 72.99 / 35.52` | `38.46 / 73.35 / 34.11`<br>**`38.92 / 73.55 / 35.03`** | `37.55 / 71.37 / 32.94`<br>`38.23 / 72.69 / 34.70` | `25.43 / 52.89`<br>`25.60 / 54.21` | `8k ir_t`: `74.3 / 85.0 /` **`62.5`**<br>`10.5k slow`: `75.2 /` **`85.4`** `/ 60.1`<br>RGB Val: `63.41` (8k) / `64.39` (12k) | **`-2.07%`** (`0.7205 → 0.6998`) |
-| **3. Kỷ lục `student`, `AP_small` & `AP` nền 12k `c8ca984`** *(`E2` No FC)* | `feat/privileged-rgb-kd` (`c8ca984`, `FC=0`) | `best_ir` (`8.5k`) | `38.87 / 72.97 / 35.41` | **`38.96`** `/ 72.95 / 35.49` | **`38.42 / 72.75`** `/ 35.26` | **`25.94`** / `57.76` | **`75.3`** `/ 84.4 / 59.2` | `-3.92%` (`0.7131 → 0.6739`) |
-| **4. Kỷ lục `AP75` nền 12k `c8ca984`** *(`E0_new`)* | `feat/privileged-rgb-kd` (`25c2673`) | `best_ir` (`6.0k`) | `38.74 / 73.09 /` **`35.77`** | `38.64 / 72.92 / 35.66` | `38.31 / 72.20 /` **`35.45`** | `25.63 / 56.20` | `73.1 / 85.1 / 61.1`<br>RGB Val: `64.16` (6k) / `63.51` (12k) | `-4.14%` (`0.7120 → 0.6706`) |
-| **5. Kỷ lục `RGB Val` & `Zero-Shot IR`** *(Frozen `teacher_rgb_clean`)* | [Notebook `pretrain_clean_rgb_teacher_flir.ipynb`](../notebooks/pretrain_clean_rgb_teacher_flir.ipynb) ([Kaggle](https://www.kaggle.com/code/phamduccuong05/flir-pretrain-clean-rgb-teacher-6k)) | `best_rgb_teacher` (`3.5k`) | *(thuần RGB — chưa thấy IR/GAN)* | **RGB: `31.73 / 66.10 / 26.38`**<br>**IR 0-shot: `33.92 / 66.92 / 28.93`** | RGB: `30.82 / 64.87 / 25.34`<br>IR: `31.17 / 61.75 / 26.83` | RGB: `16.08 / 53.04`<br>IR: `19.51 / 54.43` | RGB: **`66.5 / 80.7 / 51.0`**<br>IR 0-shot: **`67.5 / 78.4 / 54.9`** | *(đỉnh phẳng `3k–4k`, hơi overfit sau `4k`)* |
-| **6. `RGB Val` cũ** *(GT-Anchored SGD)* | `feat/gt-anchored-bridge-teacher` (`058fe43`) | `best_ir` (`7.5k`)<br>`best_model` (`10.5k`) | `37.81 / 73.15 / 32.51`<br>`37.72 / 72.70 / 32.56` | IR: `34.68 / 69.52 / 28.67`<br>IR: `33.50 / 68.09 / 27.28` | `—`<br>`37.38 / 72.22 / 32.12` | `24.16 / 56.66`<br>`24.36 / 55.36` | `10.5k ir_t`: `74.5 / 84.7 / 59.0`<br>RGB Val: `31.09 / 65.98` *(bike `51.01`)* | *(T_sup overfit nguồn sau `7.5k`)* |
+| **1. Kỷ lục `AP`, `AP75` & `student` toàn dự án** *(`E3` `IR_GAN Only`)* | `feat/spectral-intermediate-domain` (`a71c762`, [Kaggle `E3`](https://www.kaggle.com/code/phamduccuong05/flir-ablation-e3-flsesim-ir-gan-only-12k)) | `best_ir` (`8.5k`)<br>`best_model` (`9.0k`) | **`39.43 / 73.79 / 36.04`**<br>`39.42 / 73.52 /` **`36.29`** | `39.30 / 73.68`<br>**`39.46 / 73.80`** | `38.57 / 72.42`<br>**`38.72 / 72.77`** | `25.79 / 56.53`<br>**`25.97`** `/ 56.33` | `8.5k`: `74.4 / 85.0 / 62.0`<br>`GT_Cov @12k = 91.1%` | `-3.28%` (`0.7192 → 0.6864`) |
+| **2. Kỷ lục `AP_large`** *(11k All-Time Best cũ)* | `feat/privileged-rgb-kd` (`97dcefa`) | `best_ir` (`7.5k`) | **`39.17 / 73.71 / 35.73`** | ~`38.6 / 73.0 / 35.0` | `— / 71.78 / —` | `25.77` / **`58.20`** | RGB Val ~`63.5` | `-2.45%` (`0.7176 → 0.6931`) |
+| **3. Kỷ lục `AP50`** *(12k Server `58fd5fb`)* | `feat/privileged-rgb-kd` (`58fd5fb`) | `best_ir` (`8.0k`)<br>`best_model` (`10.5k`) | `38.70 /` **`73.96`** `/ 34.18`<br>`38.81 / 72.99 / 35.52` | `38.46 / 73.35 / 34.11`<br>**`38.92 / 73.55 / 35.03`** | `37.55 / 71.37 / 32.94`<br>`38.23 / 72.69 / 34.70` | `25.43 / 52.89`<br>`25.60 / 54.21` | `8k ir_t`: `74.3 / 85.0 /` **`62.5`**<br>`10.5k slow`: `75.2 /` **`85.4`** `/ 60.1`<br>RGB Val: `63.41` (8k) / `64.39` (12k) | **`-2.07%`** (`0.7205 → 0.6998`) |
+| **4. Kỷ lục `SRD + GAN` cũ** *(`E5` `1c2cee5`, nền `c8ca984`)* | `feat/spectral-intermediate-domain` (`1c2cee5`) | `best_ir` (`8.0k`)<br>`best_model` (`7.5k`) | `38.92 / 73.20 / 35.03`<br>`38.81 / 73.01 / 35.07` | `38.89 / 73.10`<br>`38.75 / 72.73` | `37.81 / 70.88`<br>`38.53 / 72.66` | `25.49 / 57.25`<br>`25.32 / 57.87` | `8k`: `74.4 / 84.8 / 60.3`<br>*(vượt `CLAHE+Bézier` cùng nền)* | `-4.20%` (`0.7143 → 0.6723`) |
+| **5. Kỷ lục nền `c8ca984` không FC** *(`E2` No FC)* | `feat/privileged-rgb-kd` (`c8ca984`, `FC=0`) | `best_ir` (`8.5k`) | `38.87 / 72.97 / 35.41` | `38.96 / 72.95 / 35.49` | `38.42 / 72.75 / 35.26` | `25.94 / 57.76` | **`75.3`** `/ 84.4 / 59.2` | `-3.92%` (`0.7131 → 0.6739`) |
+| **6. Kỷ lục `RGB Val` & `Zero-Shot IR`** *(Frozen `teacher_rgb_clean`)* | [Notebook `pretrain_clean_rgb_teacher_flir.ipynb`](../notebooks/pretrain_clean_rgb_teacher_flir.ipynb) ([Kaggle](https://www.kaggle.com/code/phamduccuong05/flir-pretrain-clean-rgb-teacher-6k)) | `best_rgb_teacher` (`3.5k`) | *(thuần RGB — chưa thấy IR/GAN)* | **RGB: `31.73 / 66.10 / 26.38`**<br>**IR 0-shot: `33.92 / 66.92 / 28.93`** | RGB: `30.82 / 64.87 / 25.34`<br>IR: `31.17 / 61.75 / 26.83` | RGB: `16.08 / 53.04`<br>IR: `19.51 / 54.43` | RGB: **`66.5 / 80.7 / 51.0`**<br>IR 0-shot: **`67.5 / 78.4 / 54.9`** | *(đỉnh phẳng `3k–4k`, hơi overfit sau `4k`)* |
+| **7. `RGB Val` cũ** *(GT-Anchored SGD)* | `feat/gt-anchored-bridge-teacher` (`058fe43`) | `best_ir` (`7.5k`)<br>`best_model` (`10.5k`) | `37.81 / 73.15 / 32.51`<br>`37.72 / 72.70 / 32.56` | IR: `34.68 / 69.52 / 28.67`<br>IR: `33.50 / 68.09 / 27.28` | `—`<br>`37.38 / 72.22 / 32.12` | `24.16 / 56.66`<br>`24.36 / 55.36` | `10.5k ir_t`: `74.5 / 84.7 / 59.0`<br>RGB Val: `31.09 / 65.98` *(bike `51.01`)* | *(T_sup overfit nguồn sau `7.5k`)* |
 
 ### Settings chi tiết của 2 mốc kỷ lục đỉnh gốc (`11k All-Time Best` & `58fd5fb 12k`)
 
@@ -125,6 +133,38 @@ Mỗi bản dưới đây chạy trên **cùng 1 nền `c8ca984 / 25c2673`** (`1
   - `ir_ema` *(0-shot)*: `0.6478 (1k) → 0.6372 (1.5k) → 0.6487 (2k) → 0.6576 (2.5k) → 0.6497 (3k) →` **`0.6566 (3.5k)`** `→ 0.6528 (4k) → 0.6424 (4.5k) → 0.6390 (5k) → 0.6322 (5.5k) → 0.6275 (6k)`.
 - **Kết luận chọn weight:** **`best_rgb_teacher.pth` (`step = 3,500`, key `"rgb_teacher"`)** thắng tuyệt đối mọi đối thủ (Self-EMA hơn `student` **`+0.91 AP / +1.23% AP50`** trên RGB và **`+2.75 AP / +5.17% AP50`** trên IR zero-shot), chứng minh đặc trưng FPN học theo **hình dáng bất biến màu sắc cực sạch**. Trọng số này chỉ chọn mốc dừng bằng `RGB Val` (không dùng `IR Val`, không backprop trên val), nằm giữa vùng phẳng đỉnh `3k–4k`.
 
+### 3.3. Miền Trung Gian Phổ `RandomMono-SRD` & Lịch `Stage-2-Only SRD` (`origin/feat/spectral-intermediate-domain`, `84f5b78`)
+
+> Nguồn đầy đủ nằm trong worktree nhánh **`feat/spectral-intermediate-domain`** (`commit 1c2cee5 → 04f759a → a71c762 → 84f5b78`, gồm `randommono_srd.py`, `bridge_diagnostics.py`, và 3 file báo cáo chi tiết trong `ablation_study/01..03_*.md` của worktree đó).
+
+- **Pipeline 6 bước `RandomMono-SRD` (`04f759a`, pure PyTorch GPU, 0 tham số học, 0 rò rỉ GT, 0 overhead inference):**
+  1. **Target IR Spectral Stats:** fit 1 lần trên `ir_train` rời rạc (48 bin phổ biên độ xuyên tâm 1D + `img_mean_mu/std`, `stats_max_samples=512`, `seed=42`).
+  2. **Letterbox / Warp Masking (`04f759a`):** quét `cumprod` từ 4 cạnh trên pixel `≤ 2/255`, co 2px tạo `interior_mask` loại bỏ 25–30% viền đen warp ảnh FLIR RGB khỏi MAD/Gamma-DC/DDE → khôi phục đúng `MAD sigma` (`0.00097 → 0.00194`), **giảm `-30.2%` độ lệch chuẩn nhiễu trời đêm** (`0.0371 → 0.0259`) và giữ viền đen `0.0000` (0 ringing FFT).
+  3. **RandomMono (`Dirichlet α=1.5`):** trộn 3 kênh xóa màu RGB→IR mà tránh dồn >90% vào kênh Blue nhiễu.
+  4. **MAD Adaptive Wavelet Denoise:** 2-level zero-phase Haar SWT + BayesShrink trên `HH1, LH1, HL1, HH2` (đo `σ_n` trên `interior_mask`), khử hạt nhiễu cảm biến đêm trước FFT mà giữ nguyên `LL2, LH2, HL2`.
+  5. **Pre-FFT Gamma-Anchored DC (`dc_blend=0.55`, `γ ∈ [0.65, 1.55]`) + 1D Radial PSD Matching (`48 bin, γ=0.85, g ∈ [0.35, 2.25]`):** kéo độ sáng neo `0^γ=0 / 1^γ=1`, khớp **chỉ biên độ phổ 1D**, **giữ 100% pha hình học**.
+  6. **Noise-Gated DDE (`strength=0.55, gate_k=2.5, sat=0.14`):** 2-level Haar SWT khuếch đại biên ngang/dọc `LH/HL` qua cổng `a²/(a²+(2.5σ_n)²)` → sắc nét vật nhỏ (`person`, `bicycle`) không nổ nhiễu nền.
+
+- **Bảng Ablation Miền Trung Gian (`E0–E5`, nền 12k `c8ca984`, COCO chính thức `FLIR IR Val` 1,013 ảnh):**
+
+| Bản | Miền & Tỷ lệ (`RGB : MID : IR_GAN : IR_real`) | Đỉnh online `T_ir` (`step`) | Cuối `12k` *(trôi)* | **`ir_teacher`** (`AP / AP50 / AP75`) | **`student`** (`AP / AP50`) | `AP_small` (`ir_t`) | `P / C / B` (`AP50`) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`E0`** *(S1 RGB)* | `10:0:0:0` (`0→1.5k`) | `65.07` (`@500`) | — | — *(`@1.5k`: `34.4 / 67.3`)* | `33.87 / 66.27` | `20.45` | `69.6 / 77.3 / 51.9` |
+| **`E1`** *(Direct Jump)* | `10:0:0:0 → 8:0:0:2 → 6:0:0:4 → 5:0:0:5 → 4:0:0:6` | `58.49` (`@12k`) | sập `-12.07%` @2k | **`32.95 / 59.00 / 32.53`** | `32.86 / 58.38` | `20.66` | `57.7 / 71.8 / 47.5` |
+| **`E2`** *(SRD Only)* | `10:0:0:0 → 5:5:0:0 → 3:6:0:1 → 2:6:0:2 → 2:4:0:4` | `69.99` (`@5k`) | `60.60` (`-9.39%`) | **`37.43 / 71.44 / 33.07`** | `37.28 / 71.01` | `22.74` | `72.2 / 82.4 / 59.7` |
+| **`E3`** *(IR_GAN Only)* | `10:0:0:0 → 5:0:5:0 → 3:0:6:1 → 2:0:6:2 → 2:0:4:4` | **`71.92`** (`@8.5k`) | **`68.64` (`-3.28%`)** | **`39.43 / 73.79 / 36.04`**<br>(`@9k`: `39.42 / 73.52 /` **`36.29`**) | **`38.72 / 72.77`** | **`25.79`** (`25.97`) | `74.4 /` **`85.0 / 62.0`** |
+| **`E4_ref`** *(CLAHE+Bézier)* | `10:0:0:0 → 5:3:2:0 → 3:3:3:1 → 2:2:4:2 → 2:1:3:4` | `71.20` (`E0_new`) | `67.06` (`-4.14%`) | `38.74 / 73.09 / 35.77` | `38.31 / 72.20` | `25.63` | `73.1 / 85.1 / 61.1` |
+| **`E5`** *(Full `SRD+GAN` cũ)* | `10:0:0:0 → 5:3:2:0 → 3:3:3:1 → 2:2:4:2 → 2:1:3:4` | `71.43` (`@8k`) | `67.23` (`-4.20%`) | `38.92 / 73.20 / 35.03` | `38.53 / 72.66` | `25.49` | `74.4 / 84.8 / 60.3` |
+| **`E5_v2`** *(Stage-2-Only `SRD`)* | **`10:0:0:0 → 5:3:2:0 → 3:0:6:1 → 2:0:6:2 → 2:0:4:4`** | *(đang chạy — `04f759a`, `min_lr=0.25`, `erasing=False`)* | — | *(A/B 1-1 với `E3`, chỉ khác đúng Stage 2)* | — | — | — |
+
+- **Bằng chứng cơ chế 4 tầng (`bridge_diagnostics.py`, 1,013 ảnh FLIR Val) & Lý do đổi Ratio (`E5_v2`):**
+  - **Cầu khoảng cách & tính bổ trợ:** `FID` giảm tuyến tính **`104.5 (RGB) → 55.0 (SRD) → 32.5 (IR_GAN) → 0 (IR)`**; `SRD` vượt trội về phổ & hình học (**`1D PSD L1 = 0.093`** vs GAN `0.230`, **`Fourier Phase = 0.95`** vs `0.47`, **`Small Edge IoU = 0.82`** vs `0.60`, **`Small SSIM = 0.96`** vs `0.81`), còn `IR_GAN` gần cực tính nhiệt `Real IR` nhất (`EMD 0.040`, FPN `MMD² 0.003`).
+  - **Chống sốc tức thời tại bước `1500 → 1501`:** nhảy thẳng `Real IR` (`Jump P2`) làm `cos` gradient tụt `6.5×` xuống **`+0.069`** (`23.3%` Head ngược chiều, `fg_precision = 27.2%`, bỏ sót `68.5%` vật nhỏ); **`SRD` giữ `cos = +0.450` (`0%` xung đột)**, cao hơn cả `IR_GAN (+0.330)`.
+  - **Điểm cắt Stage 2 → Stage 3 (`ADR E5_v2`):**
+    1. **Trong Stage 2 (`@2k → @4k`):** `E3` nhảy thẳng `100% RGB → 50% IR_GAN` làm `student` bị hẫng `-1.85%` (`66.04 → 64.19`), còn **`5:3:2:0` (`30% SRD + 20% IR_GAN`)** giúp `student` leo mượt hơn `E3` tới **`+2.16%`** (`66.35` vs `64.19` @3k) và `T_ir` thắng `E3` ở mọi mốc `@2k → @4k` (`+0.44% → +0.66%`).
+    2. **Từ Stage 3–5 (`@4k → @12k`):** giữ `30% → 20% → 10%` `MID` sang S3–S5 đã cướp ~43% số bước `IR_GAN` (`5,700 → 3,250`) và kéo thêm `FC=0.50` không cần thiết → **tắt sạch `SRD` từ Stage 3 (`3:0:6:1 → 2:0:6:2 → 2:0:4:4`)**, nâng ngân sách `IR_GAN` lên `5,100` bước (tăng `+57%` so với `E5` cũ) trong khi giữ trọn đệm chống sốc `SRD` ở Stage 2 (`600` bước).
+- **Các hướng miền trung gian đã bác bỏ:** `ASWB/HASWB` (làm nhòe biên vật nhỏ + halo kép), `Highlight Fold` (đốm đen đèn pha), cộng DC tuyến tính / Gamma-DC sau FFT (sương xám đêm & phá phổ RPSD), ước lượng MAD/DC không loại viền đen warp.
+
 ---
 
 ## 4. Lịch sử Các Phiên bản Thử nghiệm Khác (Base cũ, StrongAug/LR, Dynamic KD, Tách Teacher)
@@ -149,40 +189,44 @@ Bảng tổng hợp toàn bộ các phiên bản đã chạy trước và song s
 
 ---
 
-## 5. Các Quyết Định Thiết Kế Đã Chốt (`D1–D6`) cho Workflow Mới
+## 5. Các Quyết Định Thiết Kế Đã Chốt (`D1–D7`) cho Workflow Mới
 
 - **D1 — Khóa chặt ngưỡng KD Stage 5:** Trong `configs/distillation.py`, giữ cố định **`ir_teacher.phase4 = (top_ratio=0.015, min_hm=0.35)`** giống hệt `phase3` (không mở lên `0.030 / 0.25`). Triệt tiêu tận gốc nguồn rác nền `87% bgFP` ở Stage 5.
 - **D2 — Giữ bắt buộc `teacher_slow` trên `ir_real`:** Duy trì `ir_real_rgb_teacher_weights = (0.0, 0.0, 0.5, 0.4, 0.3)` để chống Confirmation Bias.
-- **D3 — Nâng cấp `Privileged RGB KD` bằng Frozen `teacher_rgb_clean`:** Pretrain riêng theo `RGB Val`, đóng băng hoàn toàn tại `best_rgb_model.pth`, thay thế `teacher_slow` trên `saga (0, 0, 0.4, 0.3, 0.2)` & `ir_gan (0, 0.4, 0.3, 0.2, 0.1)`. Loại bỏ overfit nguồn sau `7.5k` và giữ **0 thêm lượt forward teacher/step**.
-- **D4 — Tái thiết kế & kiểm chứng lại `Feature Consistency`:** Test Frozen `teacher_rgb_clean` với `FC = 0` trước (`E3a`), sau đó mới đối chứng trực tiếp với bản bật `FC` lấy feature từ chính Frozen `teacher_rgb_clean` qua **`1×1 Conv Projector`** phía `student` (`E3b / E4`).
-- **D5 — Xem xét lại `min_lr_ratio = 0.25` & lịch `S1=2.0k / S4=2.5k`:** Đối chiếu thực nghiệm mở rộng cho thấy `min_lr_ratio = 0.25` (trên `58fd5fb` & `11k`) bền Stage 5 hơn `0.10` (`-2.07% / -2.45%` vs `-3.92% → -8.35%`) vì bước GT còn đủ LR kéo `student` khỏi drift; còn `StrongAug S1` giúp nâng `AP75` (`35.77`) & `AP_large` (`56.2–57.8`). Sẽ kiểm chứng kết hợp sau khi áp dụng `D1`.
+- **D3 — Nâng cấp `Privileged RGB KD` bằng Frozen `teacher_rgb_clean`:** Pretrain riêng theo `RGB Val`, đóng băng hoàn toàn tại `best_rgb_teacher.pth` (`key="rgb_teacher"`), thay thế `teacher_slow` trên `saga/intermediate (0, 0, 0.4, 0.3, 0.2)` & `ir_gan (0, 0.4, 0.3, 0.2, 0.1)`. Loại bỏ overfit nguồn sau `7.5k` và giữ **0 thêm lượt forward teacher/step**.
+- **D4 — Tái thiết kế & kiểm chứng lại `Feature Consistency`:** Chạy đối chứng 3 bản **`R1` (`FC=0`) vs `R2` (`Clean-FC`, no projector) vs `R3` (`Clean-FC + 1×1 Conv Projector` `dirac_` trên `P3–P5`)** lấy feature từ chính Frozen `teacher_rgb_clean`.
+- **D5 — Chốt `min_lr_ratio = 0.25` & `strong_aug_erasing = False`:** Cả 2 nhánh độc lập (`feat/clean-rgb-oracle-kd` & `feat/spectral-intermediate-domain`) đều hội tụ về cùng 2 quyết định này: sàn LR `0.001` giữ lực GT ở Stage 4–5 (khớp các mốc kỷ lục đỉnh), tắt `RandomErasing` trong `StrongAug` Stage 1 bảo toàn biên vật thể nhỏ.
 - **D6 — Kiến trúc mục tiêu 3 vai trò độc lập (`Dual-Timescale Target EMA + Frozen Privileged RGB Oracle`):**
-  1. `teacher_ir` (Fast EMA của `student`) → thích nghi đích trên `saga (S3–S5)`, `ir_gan`, `ir_real` *(ngưỡng Stage 5 khóa `1.5% / 0.35`)*.
+  1. `teacher_ir` (Fast EMA của `student`) → thích nghi đích trên `intermediate (S3–S5)`, `ir_gan`, `ir_real` *(ngưỡng Stage 5 khóa `1.5% / 0.35`)*.
   2. `teacher_slow` (Slow EMA của `student`) → mỏ neo thời gian chống Confirmation Bias trên `ir_real` (và `rgb`).
-  3. `teacher_rgb_clean` (Frozen RGB Oracle) → chỉ chạy trên miền có ảnh RGB cặp đôi (`saga`, `ir_gan`) cho `Privileged RGB KD` & đối chứng `FC + 1×1 Conv Projector`, **không bao giờ suy luận trên `ir_real`**.
+  3. `teacher_rgb_clean` (Frozen RGB Oracle) → chỉ chạy trên miền có ảnh RGB cặp đôi (`intermediate`, `ir_gan`) cho `Privileged RGB KD` & `FC (+ 1×1 Conv Projector)`, **không bao giờ suy luận trên `ir_real`**.
+- **D7 — Miền trung gian phổ `RandomMono-SRD` & Lịch `Stage-2-Only SRD` (`E5_v2`, từ `feat/spectral-intermediate-domain`):**
+  - Dùng **`RandomMono-SRD` (`04f759a`)** thay `CLAHE+Bézier` và **chỉ mở `SRD` ở đúng Stage 2 (`5:3:2:0`)** làm cầu chuyển miền êm (bảo toàn 95% pha, `cos grad +0.450`, triệt cú hẫng `student -1.85%` của `E3`), sau đó tắt sạch `SRD` ở **Stage 3–5 (`3:0:6:1 → 2:0:6:2 → 2:0:4:4`)** để dồn toàn bộ ngân sách supervised (`5,100` bước) cho `F-LSeSim IR_GAN` (miền sát `Real IR` nhất, giúp `E3` đạt `39.43 AP / 73.79 AP50`). Sẽ hợp nhất vào pipeline cuối sau khi có đủ kết quả `R1–R3` & `E5_v2`.
 
 ---
 
-## 6. Cấu Hình Mặc Định Hiện Tại Trên Codebase (`feat/clean-rgb-oracle-kd`) & Cách Chạy
+## 6. Cấu Hình Mặc Định Hiện Tại Trên Codebase (`feat/unified-srd-clean-rgb-oracle`) & Cách Chạy
 
 ### 6.1. Bảng tham số default cố định trong code
 
-Mọi tham số dưới đây đang là default trên nhánh `feat/clean-rgb-oracle-kd` trong [configs/training.py](../configs/training.py), [configs/distillation.py](../configs/distillation.py), [configs/gan_bridge.py](../configs/gan_bridge.py), [configs/loss.py](../configs/loss.py), [configs/data.py](../configs/data.py), đồng bộ sang [example_flir.py](../example_flir.py) và [flir_flsesim_bridge_feature_consistency_10k.ipynb](../notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb):
+Mọi tham số dưới đây đang là default trên nhánh tổng **`feat/unified-srd-clean-rgb-oracle`** trong [configs/training.py](../configs/training.py), [configs/randommono_srd.py](../configs/randommono_srd.py), [configs/distillation.py](../configs/distillation.py), [configs/gan_bridge.py](../configs/gan_bridge.py), [configs/loss.py](../configs/loss.py), [configs/data.py](../configs/data.py), đồng bộ sang [example_flir.py](../example_flir.py) và [flir_flsesim_bridge_feature_consistency_10k.ipynb](../notebooks/flir_flsesim_bridge_feature_consistency_10k.ipynb):
 
-| Nhóm | Tham số | Default (`feat/clean-rgb-oracle-kd`) | Nhánh nền (`feat/privileged-rgb-kd`) | Ghi chú / Lý do chọn |
+| Nhóm | Tham số | Default (`feat/unified-srd-clean-rgb-oracle`) | Nhánh nền (`feat/privileged-rgb-kd`) | Ghi chú / Lý do chọn |
 | :--- | :--- | :--- | :--- | :--- |
-| **Lịch 12k** | `total_iters` | `12000` | `12000` | `S1/S2/S3/S4/S5 = 1.5k / 2.0k / 3.5k / 3.0k / 2.0k` |
+| **Miền trung gian (D7)** | `intermediate_domain` | **`"randommono_srd"`** (`04f759a`) | `"randommono_clahe_bezier"` | 6 bước phổ GPU thuần PyTorch (48-bin 1D RPSD + Gamma-DC + MAD SWT + Noise-Gated DDE), fix viền đen warp |
+| **Lịch 12k & Tỷ lệ (D7)** | `total_iters` | `12000` | `12000` | `S1/S2/S3/S4/S5 = 1.5k / 2.0k / 3.5k / 3.0k / 2.0k` |
+| | `bridge_schedule.phase_ratios` | **`10:0:0:0 → 5:3:2:0 → 3:0:6:1 → 2:0:6:2 → 2:0:4:4`** | `10:0:0:0 → 5:3:2:0 → 3:3:3:1 → 2:2:4:2 → 2:1:3:4` | `E5_v2` Stage-2-Only `SRD` (`600` SRD anti-shock S2 + `5,100` IR_GAN S2–S5) |
 | | `bridge_schedule.phase_fractions` | `(0.125, 0.29166, 0.58333, 0.83333, 1.0)` | `(0.125, 0.29166, 0.58333, 0.83333, 1.0)` | Mốc `1500 / 3500 / 7000 / 10000 / 12000`; `ema_start = 750` |
 | **Ngưỡng KD (D1)** | `distill.ir_teacher.phase4` | **`(0.015, 0.35)`** | `(0.030, 0.25)` | Khóa cứng Stage 5 bằng `phase3` để triệt ảo giác nền `87% bgFP` |
-| **Augmentation** | `aug.strong_aug` / `erasing` / `stage1_only` | `True` / **`False`** / `True` | `True` / `True` / `True` | Chống overfit RGB Stage 1, tắt `RandomErasing` để giữ sạch biên vật thể nhỏ |
+| **Augmentation (D5)** | `aug.strong_aug` / `erasing` / `stage1_only` | `True` / **`False`** / `True` | `True` / `True` / `True` | Chống overfit RGB Stage 1, tắt `RandomErasing` để giữ sạch biên vật thể nhỏ |
 | | Small-Patch MIC (`ir_real`) | `prob=0.8, patch=32, ratio=0.35` | `prob=0.8, patch=32, ratio=0.35` | Domain regularization chuẩn trên `ir_real` |
-| **Batch & LR** | `batch_size` × `grad_accum_steps` | `4 × 1` | `4 × 1` | `accum=2` tốn `2.2×` thời gian và dao động mạnh trên COCO pretrained |
+| **Batch & LR (D5)** | `batch_size` × `grad_accum_steps` | `4 × 1` | `4 × 1` | `accum=2` tốn `2.2×` thời gian và dao động mạnh trên COCO pretrained |
 | | `base_lr` / `warmup_iters` / `cosine_start` | `0.004` / `1000` / `0.6` (`step 7200`) | `0.004` / `1000` / `0.6` | `backbone_lr_mult = 1.0` (`0.5` kìm `layer3–layer4` thích nghi sang IR) |
 | | `min_lr_ratio` | **`0.25`** (sàn `0.001`) | `0.10` (sàn `0.0004`) | Khớp cả 2 mốc kỷ lục đỉnh (`39.17 AP` & `73.96 AP50`), giữ lực GT ở Stage 5 |
-| **Clean RGB & FC** | `pretrained_rgb_teacher` / `key` | `None` / `"rgb_teacher"` | *(chưa có)* | Truyền `--pretrained-rgb-teacher weights/best_rgb_teacher.pth` để kích hoạt Frozen RGB Oracle |
+| **Clean RGB & FC (D3–D4)** | `pretrained_rgb_teacher` / `key` | `None` / `"rgb_teacher"` | *(chưa có)* | Truyền `--pretrained-rgb-teacher weights/best_rgb_teacher.pth` để kích hoạt Frozen RGB Oracle |
 | | `color_consistency_use_projector` | `False` | *(chưa có)* | Bật bằng `--fc-use-projector` (`1×1 Conv2d` `dirac_` cho `P3–P5`, bỏ khi inference) |
 
-### 6.2. Lệnh chạy 3 bản thực nghiệm chuẩn trên GPU server (`feat/clean-rgb-oracle-kd`)
+### 6.2. Lệnh chạy thực nghiệm trên GPU server (`feat/unified-srd-clean-rgb-oracle`)
 
 **Bước 0 — Tải Frozen `teacher_rgb_clean` (`best_rgb_teacher.pth`, `step = 3,500`) từ Kaggle:**
 ```bash
@@ -197,11 +241,12 @@ DATA=/home/intern/D3T/data/align
 GAN="$PWD/latest_net_G_A.pth"
 CLEAN_RGB="$PWD/weights/best_rgb_teacher.pth"
 
-# Chọn 1 trong 3 bản:
-#   R1 (NoFC):           RUN_NAME="exp_R1_clean_priv_nofc_12k"      EXTRA_FLAGS="--color-consistency-weight 0 --gan-feature-consistency-weight 0"
-#   R2 (CleanFC-NoProj): RUN_NAME="exp_R2_clean_priv_fc_noproj_12k" EXTRA_FLAGS="--no-fc-use-projector"
-#   R3 (CleanFC-Proj):   RUN_NAME="exp_R3_clean_priv_fc_proj_12k"   EXTRA_FLAGS="--fc-use-projector"
-RUN_NAME="exp_R3_clean_priv_fc_proj_12k"
+# Chọn chế độ chạy cho nhánh hợp nhất U1 (mặc định đã bật RandomMono-SRD + E5_v2 Stage-2-Only + D1 + min_lr=0.25 + erasing=False):
+#   U1 (NoFC):           RUN_NAME="exp_U1_unified_nofc_12k"      EXTRA_FLAGS="--color-consistency-weight 0 --gan-feature-consistency-weight 0"
+#   U1 (CleanFC-NoProj): RUN_NAME="exp_U1_unified_fc_noproj_12k" EXTRA_FLAGS="--no-fc-use-projector"
+#   U1 (CleanFC-Proj):   RUN_NAME="exp_U1_unified_fc_proj_12k"   EXTRA_FLAGS="--fc-use-projector"
+#   (Nếu muốn chạy U1 theo lịch E3 100% IR_GAN không SRD, thêm: --bridge-ratios 10:0:0:0,5:0:5:0,3:0:6:1,2:0:6:2,2:0:4:4)
+RUN_NAME="exp_U1_unified_fc_proj_12k"
 EXTRA_FLAGS="--fc-use-projector"
 OUT="$PWD/outputs/$RUN_NAME"
 mkdir -p "$OUT"
@@ -247,6 +292,8 @@ tail -f "$OUT/nohup.log"
 ```
 
 ### 6.3. Cờ override nhanh khi chạy ablation
+- Đổi miền trung gian: `--intermediate-domain randommono_clahe_bezier` (hoặc `saga`; mặc định `randommono_srd`); tắt bước khử nhiễu wavelet SRD: `--no-srd-denoise`
+- Đổi tỷ lệ 5 stage về `E3` (`IR_GAN Only`): `--bridge-ratios 10:0:0:0,5:0:5:0,3:0:6:1,2:0:6:2,2:0:4:4` (hoặc về lịch cũ `5:3:2:0 / 3:3:3:1 / 2:2:4:2 / 2:1:3:4`)
 - Tắt `StrongAug`: `--no-strong-aug` (hoặc bật lại `RandomErasing`: `--strong-aug-erasing`; bật cả 5 stage: `--strong-aug-all-stages`)
 - Đổi ngưỡng Stage 5 `ir_teacher`: `--ir-phase4-top-ratio 0.030 --ir-phase4-min-hm 0.25` (mặc định đang khóa D1 ở `0.015 / 0.35`)
 - Đổi sàn LR: `--min-lr-ratio 0.1` (mặc định đang là `0.25`)

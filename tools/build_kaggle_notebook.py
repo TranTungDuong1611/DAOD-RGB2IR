@@ -19,6 +19,7 @@ import textwrap
 ROOT_MODULES = (
     "config",
     "randommono_clahe_bezier",
+    "randommono_srd",
     "saga",
     "evaluator",
     "optimization",
@@ -152,8 +153,9 @@ def build_default_settings(project_root=None):
     return {
         "data_root": "/kaggle/input/datasets/tungduong123qwe/flir-dataset/align",
         "gan_weights": "/kaggle/input/datasets/phamduccuong05/flsesim-epoch-39/flsesim_resume_latest.pth",
-        "output_dir": "/kaggle/working/output_flsesim_bridge_privileged_rgb_kd_12k",
+        "output_dir": "/kaggle/working/output_flsesim_bridge_unified_srd_clean_rgb_12k",
         "total_iters": defaults.total_iters,
+        "bridge_ratios": defaults.bridge_schedule.phase_ratios,
         "bridge_phase_fractions": defaults.bridge_schedule.phase_fractions,
         "batch_size": defaults.loader.train.batch_size,
         "grad_accum_steps": defaults.grad_accum_steps,
@@ -170,6 +172,24 @@ def build_default_settings(project_root=None):
         "clahe_strength": defaults.randommono_clahe_bezier.clahe_strength,
         "bezier_prob": defaults.randommono_clahe_bezier.bezier_prob,
         "bezier_invert_prob": defaults.randommono_clahe_bezier.bezier_invert_prob,
+        "srd_dirichlet_alpha": defaults.randommono_srd.dirichlet_alpha,
+        "srd_denoise": defaults.randommono_srd.denoise_enabled,
+        "srd_denoise_hh1_scale": defaults.randommono_srd.denoise_hh1_scale,
+        "srd_denoise_edge1_scale": defaults.randommono_srd.denoise_edge1_scale,
+        "srd_denoise_hh2_scale": defaults.randommono_srd.denoise_hh2_scale,
+        "srd_rpsd_num_bins": defaults.randommono_srd.rpsd_num_bins,
+        "srd_rpsd_gamma": defaults.randommono_srd.rpsd_gamma,
+        "srd_rpsd_jitter_scale": defaults.randommono_srd.rpsd_jitter_scale,
+        "srd_rpsd_g_min": defaults.randommono_srd.rpsd_g_min,
+        "srd_rpsd_g_max": defaults.randommono_srd.rpsd_g_max,
+        "srd_dc_blend": defaults.randommono_srd.dc_blend,
+        "srd_dc_gamma_min": defaults.randommono_srd.dc_gamma_min,
+        "srd_dc_gamma_max": defaults.randommono_srd.dc_gamma_max,
+        "srd_dde_strength": defaults.randommono_srd.dde_strength,
+        "srd_dde_gate_k": defaults.randommono_srd.dde_gate_k,
+        "srd_dde_saturation": defaults.randommono_srd.dde_saturation,
+        "srd_stats_max_samples": defaults.randommono_srd.stats_max_samples,
+        "srd_stats_seed": defaults.randommono_srd.stats_seed,
         "color_consistency_weight": defaults.loss.color_consistency_weight,
         "gan_feature_consistency_weight": defaults.loss.gan_feature_consistency_weight,
         "feature_consistency_stage5_scale": defaults.loss.feature_consistency_stage5_scale,
@@ -306,17 +326,21 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         effective_settings.update(settings_overrides)
     cells = [
         _cell('''
-        # FLIR: F-LSeSim GAN Bridge + Pure RandomMono/CLAHE/Bézier + P3-P5 Feature Consistency (12k)
+        # FLIR: Unified F-LSeSim GAN Bridge + Stage-2-Only RandomMono-SRD + Clean RGB Oracle + P3-P5 FC (12k)
 
-        Attach both Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`)
-        and **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`) — select **GPU**,
+        Attach the Kaggle datasets — **FLIR aligned** (`tungduong123qwe/flir-dataset`),
+        **F-LSeSim weights** (`phamduccuong05/flsesim-epoch-39`), and (optionally)
+        **Clean RGB Teacher** (`phamduccuong05/flir-clean-rgb-teacher-best`) — select **GPU**,
         enable **Internet** (for torchvision FCOS pretrained weights and `pycocotools`),
         then **Run All** in a fresh kernel. No git clone or external `.py` files needed.
 
-        Branch: `feat/clean-rgb-oracle-kd`.
+        Branch: `feat/unified-srd-clean-rgb-oracle` (unifies `feat/clean-rgb-oracle-kd` + `feat/spectral-intermediate-domain`).
         - **Dataset flow:** strict unpaired/disjoint FLIR split (~2,064 labeled RGB source with LVIS Repeat Factor Sampling `t=0.25`, ~2,065 unlabeled real IR target).
-        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 12,000 iterations):**
-          Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:3:3:1` (`3.5k`) → Stage 4 `2:2:4:2` (`3.0k`) → Stage 5 `2:1:3:4` (`2.0k`), ending at `1500 / 3500 / 7000 / 10000 / 12000`.
+        - **5-stage `gan_bridge` (`rgb : intermediate : ir_gan : ir_real`, 12,000 iterations — `E5_v2` Stage-2-Only `SRD`):**
+          Stage 1 `10:0:0:0` (`1.5k`) → Stage 2 `5:3:2:0` (`2.0k`) → Stage 3 `3:0:6:1` (`3.5k`) → Stage 4 `2:0:6:2` (`3.0k`) → Stage 5 `2:0:4:4` (`2.0k`), ending at `1500 / 3500 / 7000 / 10000 / 12000`.
+        - **Selectable intermediate domain (`α=0`, default `randommono_srd`):**
+          - **`randommono_srd` (default, letterbox-fixed `04f759a`):** pure-PyTorch GPU `RandomMono (Dirichlet α=1.5) → MAD Adaptive Haar SWT Denoise → Pre-FFT Gamma-Anchored DC + Target-Calibrated 1D Radial PSD (48 bins fitted once on disjoint unlabeled ir_train) → Noise-Gated DDE (0.55)`.
+          - **`randommono_clahe_bezier` / `saga`:** switchable cleanly via `SETTINGS["intermediate_domain"]`.
         - **Optional Frozen Clean RGB Oracle (`--pretrained-rgb-teacher`):** replaces `teacher_slow` on `intermediate` & `ir_gan` for both **Privileged RGB KD** and **Feature Consistency** (0 extra forwards), while keeping `teacher_slow` strictly on `ir_real` & `rgb` to prevent confirmation bias.
         - **Optional 1×1 Conv FC Projector (`--fc-use-projector`):** identity-initialized per-level 1×1 Conv projector on student ROIs (discarded at inference).
         - **Student augmentation:** Stage 1 (`PHASE1_RGB_WARMUP`) uses `StrongAug` without `RandomErasing` (`strong_aug=True, strong_aug_erasing=False, strong_aug_stage1_only=True`); Stages 2–5 revert to mild photometric + Small-Patch MIC (`p=0.8, patch=32, ratio=0.35`) on `ir_real`.
@@ -347,17 +371,21 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
         _cell(LOADER_SOURCE, "loader"),
         _cell('''
         ## Experiment settings
-        Defaults match `feat/clean-rgb-oracle-kd` (12k schedule: `1.5k / 2.0k / 3.5k / 3.0k / 2.0k`,
-        Stage-1-only `StrongAug` without `RandomErasing`, `min_lr_ratio=0.25`, `backbone_lr_mult=1.0`,
-        `grad_accum_steps=1`, and D1 Stage-5 lock `ir_teacher.phase4=(0.015, 0.35)`) with Kaggle FLIR
-        and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`, including auto-unpacked
-        Kaggle checkpoint directories). `workers=0` is required for in-memory embedded modules.
-        `batch_size=4` with `grad_accum_steps=1` auto-scales LR to `0.004` (`0.016 * 4/16`).
-        To run the 3 Frozen Clean RGB Oracle experiments, set `pretrained_rgb_teacher` to your
-        `best_rgb_teacher.pth` path (with `pretrained_rgb_teacher_key="rgb_teacher"`), then toggle:
-        - **Run 1 (`NoFC`):** `color_consistency_weight=0.0`, `gan_feature_consistency_weight=0.0`
-        - **Run 2 (`CleanFC-NoProj`):** `color_consistency_weight=0.5`, `gan_feature_consistency_weight=0.25`, `color_consistency_use_projector=False`
-        - **Run 3 (`CleanFC-Proj`):** `color_consistency_weight=0.5`, `gan_feature_consistency_weight=0.25`, `color_consistency_use_projector=True`
+        Defaults match `feat/unified-srd-clean-rgb-oracle`: `E5_v2` Stage-2-Only `RandomMono-SRD`
+        (`10:0:0:0 → 5:3:2:0 → 3:0:6:1 → 2:0:6:2 → 2:0:4:4`, 12k schedule `1.5k / 2.0k / 3.5k /
+        3.0k / 2.0k`, `intermediate_domain="randommono_srd"` with letterbox fix `04f759a`),
+        Stage-1-only `StrongAug` without `RandomErasing`, `min_lr_ratio=0.25` (LR floor `0.001`),
+        `backbone_lr_mult=1.0`, `grad_accum_steps=1`, and **D1 Stage-5 lock**
+        `ir_teacher.phase4=(0.015, 0.35)`.
+        Kaggle FLIR and F-LSeSim weights (`flsesim_resume_latest.pth` or `best_net_G_A.pth`,
+        including auto-unpacked Kaggle checkpoint directories) are preconfigured. `workers=0` is
+        required for in-memory embedded modules. `batch_size=4` with `grad_accum_steps=1`
+        auto-scales LR to `0.004` (`0.016 * 4/16`).
+        To activate the **Frozen Clean RGB Oracle** (Unified Master `U1`), set
+        `pretrained_rgb_teacher="/kaggle/input/datasets/phamduccuong05/flir-clean-rgb-teacher-best/best_rgb_teacher.pth"`
+        (with `pretrained_rgb_teacher_key="rgb_teacher"`), and toggle FC / projector via
+        `color_consistency_weight`, `gan_feature_consistency_weight`, and
+        `color_consistency_use_projector`.
         `eval_model_key="all"` evaluates `student`, `ir_teacher`, and `rgb_teacher` automatically after
         training. Set `resume` to continue an interrupted run, or keep `None` to train from scratch.
         ''', "settings_intro", markdown=True),
@@ -453,7 +481,7 @@ def build_notebook(project_root, output_path=None, *, settings_overrides=None):
             "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
             "language_info": {"name": "python"},
             "flir_source_manifest": manifest,
-            "flir_base_ref": "feat/clean-rgb-oracle-kd",
+            "flir_base_ref": "feat/unified-srd-clean-rgb-oracle",
         },
         "cells": cells,
     }

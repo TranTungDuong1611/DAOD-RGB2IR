@@ -132,7 +132,18 @@ class BridgeTrainingTests(unittest.TestCase):
         from loss.detection_criterion import DetectionLossCriterion
         from test_fcos_adapter import build_adapter
 
-        config = bridge_config()
+        config = bridge_config(
+            bridge_schedule=configs.BridgeScheduleConfig(
+                phase_ratios=(
+                    (10, 0, 0, 0),
+                    (5, 3, 2, 0),
+                    (3, 3, 3, 1),
+                    (2, 2, 4, 2),
+                    (2, 1, 3, 4),
+                ),
+                phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+            )
+        )
         schedule = configs.TeacherSchedule(
             phase1=(1, 0), phase2=(1, 0), phase3=(1, 0), phase4=(1, 0)
         )
@@ -307,11 +318,11 @@ class BridgeTrainingTests(unittest.TestCase):
                 self.assertFalse(torch.equal(before, trainer.student.adapter.weight))
                 self.assertEqual(item["source_domain"], "rgb")
             logs.append(item)
-        expected = [(20, 0, 0, 0), (10, 6, 4, 0), (6, 6, 6, 2), (4, 4, 8, 4), (4, 2, 6, 8)]
+        expected = [(20, 0, 0, 0), (10, 6, 4, 0), (6, 0, 12, 2), (4, 0, 12, 4), (4, 0, 8, 8)]
         for stage in range(5):
             counts = Counter(item["domain"] for item in logs[stage * 20:(stage + 1) * 20])
             self.assertEqual(tuple(counts[d] for d in ("rgb", "saga", "ir_gan", "ir_real")), expected[stage])
-        self.assertEqual(len(trainer.data_flow.gan_translator.generator.inputs), 24)
+        self.assertEqual(len(trainer.data_flow.gan_translator.generator.inputs), 36)
         self.assertTrue(all(parameter.grad is None for parameter in trainer.data_flow.gan_translator.parameters()))
         optimized = {id(p) for group in trainer.optimizer.param_groups for p in group["params"]}
         self.assertTrue(optimized.isdisjoint(id(p) for p in trainer.data_flow.gan_translator.parameters()))
@@ -387,7 +398,18 @@ class BridgeTrainingTests(unittest.TestCase):
         from training.gan_bridge import FrozenGANTranslator
         from test_gan_bridge import FirstChannelGenerator
 
-        config = bridge_config()
+        config = bridge_config(
+            bridge_schedule=configs.BridgeScheduleConfig(
+                phase_ratios=(
+                    (10, 0, 0, 0),
+                    (5, 3, 2, 0),
+                    (3, 3, 3, 1),
+                    (2, 2, 4, 2),
+                    (2, 1, 3, 4),
+                ),
+                phase_fractions=(0.2, 0.4, 0.6, 0.8, 1.0),
+            )
+        )
         student = DetectorWrapper(TinyAdapter(), TinyCriterion())
         loader = DataLoader(RGBDataset(), batch_size=1, collate_fn=collate_rgb)
         translator = FrozenGANTranslator(FirstChannelGenerator())

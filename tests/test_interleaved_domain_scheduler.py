@@ -69,8 +69,8 @@ class BridgeDomainSchedulerTests(unittest.TestCase):
         for stage in range(5):
             domains = [schedule.get_next_domain(it) for it in range(stage * 20, (stage + 1) * 20)]
             counts.append(tuple(Counter(domains)[d] for d in ("rgb", "saga", "ir_gan", "ir_real")))
-        self.assertEqual(counts, [(20, 0, 0, 0), (10, 6, 4, 0), (6, 6, 6, 2),
-                                  (4, 4, 8, 4), (4, 2, 6, 8)])
+        self.assertEqual(counts, [(20, 0, 0, 0), (10, 6, 4, 0), (6, 0, 12, 2),
+                                  (4, 0, 12, 4), (4, 0, 8, 8)])
 
     def test_phase_boundary_resets_allocation_even_with_identical_ratios(self):
         ratios = ((1, 0, 0, 0),) + ((7, 3, 0, 0),) * 4
@@ -83,7 +83,7 @@ class BridgeDomainSchedulerTests(unittest.TestCase):
         schedule = self.build_scheduler(total_iters=2)
         self.assertEqual(schedule.get_next_domain(0), "rgb")
         self.assertEqual(schedule.phase_for_iter(1), 2)
-        self.assertEqual(schedule.get_next_domain(1), "rgb")
+        self.assertEqual(schedule.get_next_domain(1), "ir_gan")
         with self.assertRaises(ValueError):
             schedule.get_next_domain(2)
 

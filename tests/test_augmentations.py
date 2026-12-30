@@ -233,7 +233,9 @@ def test_cli_parses_mic_and_stage5_defaults_and_overrides():
     assert default_cfg.aug.mic_prob == 0.8
     assert default_cfg.aug.mic_patch_size == 32
     assert default_cfg.aug.mic_mask_ratio == 0.35
-    assert default_cfg.bridge_schedule.phase_ratios[4] == (2, 1, 3, 4)
+    assert default_cfg.bridge_schedule.phase_ratios[2] == (3, 0, 6, 1)
+    assert default_cfg.bridge_schedule.phase_ratios[3] == (2, 0, 6, 2)
+    assert default_cfg.bridge_schedule.phase_ratios[4] == (2, 0, 4, 4)
     assert default_cfg.loss.feature_consistency_stage5_scale == 0.5
 
     custom_cfg = build_training_config(parse_args([
