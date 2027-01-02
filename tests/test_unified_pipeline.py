@@ -331,3 +331,30 @@ def test_unified_end_to_end_five_stage_training_and_checkpoint_roundtrip():
         assert restored_srd["img_mean_mu"] == pytest.approx(saved_srd["img_mean_mu"])
         assert torch.equal(restored_srd["rpsd_log_mean"], saved_srd["rpsd_log_mean"])
         assert torch.equal(restored_srd["rpsd_log_std"], saved_srd["rpsd_log_std"])
+
+
+def test_cli_and_notebook_seed_flag_and_reproducibility():
+    import random
+    import numpy as np
+
+    default_args = example_flir.parse_args(["--data_root", "unused"])
+    assert default_args.seed is None
+
+    seeded_args = example_flir.parse_args(["--data_root", "unused", "--seed", "42"])
+    assert seeded_args.seed == 42
+
+    nb_args = notebook_support.make_training_args({
+        "data_root": "unused",
+        "output_dir": "out",
+        "seed": 42,
+    })
+    assert nb_args.seed == 42
+
+    example_flir.seed_everything(42)
+    sample_a = (random.random(), float(np.random.rand()), torch.rand(4))
+    example_flir.seed_everything(42)
+    sample_b = (random.random(), float(np.random.rand()), torch.rand(4))
+    assert sample_a[0] == sample_b[0]
+    assert sample_a[1] == sample_b[1]
+    assert torch.equal(sample_a[2], sample_b[2])
+

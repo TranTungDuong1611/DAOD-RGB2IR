@@ -102,6 +102,7 @@ def make_training_args(settings):
         "phase2_rgb_ratio": "--phase2-rgb-ratio",
         "phase3_rgb_ratio": "--phase3-rgb-ratio",
         "phase4_rgb_ratio": "--phase4-rgb-ratio",
+        "seed": "--seed",
     }
     for key, flag in options.items():
         value = settings.get(key)

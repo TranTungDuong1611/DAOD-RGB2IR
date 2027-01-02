@@ -2,7 +2,9 @@
 
 import argparse
 import logging
+import random
 
+import numpy as np
 import torch
 
 from config import (
@@ -205,12 +207,25 @@ def build_training_config(args) -> TrainingConfig:
     )
 
 
+def seed_everything(seed: int) -> None:
+    """Seed Python, NumPy, and PyTorch RNGs for reproducible training runs."""
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
 def main(args) -> None:
     # Configure the experiment's existing log destinations before constructing
     # the dependencies that emit setup and progress messages.
     config = build_training_config(args)
     log_path = configure_training_logging(config.output_dir)
     logger.info("Training log -> %s", log_path)
+    seed = getattr(args, "seed", None)
+    if seed is not None:
+        seed_everything(int(seed))
+        logger.info("Random seed fixed -> %d", int(seed))
     device = torch.device(config.device)
     logger.info(
         "FLIR D3T: workflow=%s teacher_mode=%s mode=%s weights=%s device=%s total_iters=%d "
@@ -737,6 +752,12 @@ def parse_args(argv=None):
     parser.add_argument("--log_interval", type=int, default=defaults.log_interval)
     parser.add_argument("--resume", default=None)
     parser.add_argument("--device", default=defaults.device)
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Optional global random seed for Python, NumPy, and PyTorch (e.g. 42 to match Kaggle runs)",
+    )
     return parser.parse_args(argv)
 
 
